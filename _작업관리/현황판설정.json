@@ -1,0 +1,15 @@
+{
+  "제목": "Marklet 개발 현황",
+  "과제번호": "[A-Z]\\d?-\\d{2}",
+  "동시허용": [],
+  "정본링크": [
+    "docs/RELEASE_NOTES.md",
+    "README.md"
+  ],
+  "문서접두어": "MARKLET",
+  "작성자": "Alrimi Studio",
+  "금지명령": [
+    "git push",
+    "npm publish"
+  ]
+}

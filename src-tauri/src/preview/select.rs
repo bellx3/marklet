@@ -262,7 +262,7 @@ mod tests {
     use super::super::layout::tests::{harness, lay};
     use super::super::layout::{Ctx, Layout};
     use super::super::md;
-    use super::super::view::View;
+    use super::super::view::{autoscroll_delta, View};
     use super::*;
 
     fn u(s: &str) -> Vec<u16> {
@@ -419,5 +419,137 @@ mod tests {
         assert_eq!(v.selected_text(), before);
         let _: Option<&Layout> = None;
         let _ = lay;
+    }
+
+    #[test]
+    fn active_heading_picks_last_heading_above_reading_line() {
+        let Some(mut v) = view("# 첫째\n\n본문\n\n# 둘째\n\n본문\n\n# 셋째\n\n본문\n") else {
+            return;
+        };
+        assert_eq!(v.doc.headings.len(), 3);
+        // 앵커를 정해진 값으로 둬 읽는 선(120px) 판정을 직접 본다
+        v.anchor_y.clear();
+        v.anchor_y.insert(v.doc.headings[0].id.clone(), 100.0);
+        v.anchor_y.insert(v.doc.headings[1].id.clone(), 300.0);
+        v.anchor_y.insert(v.doc.headings[2].id.clone(), 500.0);
+        v.scroll = 0.0;
+        assert_eq!(v.active_heading(), Some(0));
+        v.scroll = 190.0; // 둘째가 읽는 선 위로
+        assert_eq!(v.active_heading(), Some(1));
+        v.scroll = 390.0; // 셋째가 읽는 선 위로
+        assert_eq!(v.active_heading(), Some(2));
+        v.scroll = -50.0; // 아직 첫 제목이 읽는 선 아래
+        assert_eq!(v.active_heading(), None);
+        // 아직 안 놓은 첫 제목(앵커 없음)은 건너뛰고 둘째를 고른다
+        v.anchor_y.remove(&v.doc.headings[0].id);
+        v.scroll = 190.0;
+        assert_eq!(v.active_heading(), Some(1));
+    }
+
+    #[test]
+    fn block_copy_at_returns_code_and_table_but_not_paragraphs() {
+        let Some(v) = view("문단\n\n```\nx\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n") else {
+            return;
+        };
+        let s = v.scale();
+        let at = |kind: &str| {
+            let (_, top, bottom) = v
+                .layout
+                .boxes
+                .iter()
+                .find(|b| b.0 == kind)
+                .expect("상자");
+            v.block_copy_at((v.col_x + 10.0) * s, (top + (bottom - top) / 2.0 - v.scroll) * s)
+        };
+        assert_eq!(at("code").as_deref(), Some("x"));
+        assert_eq!(at("table").as_deref(), Some("a\tb\n1\t2"));
+        assert_eq!(at("p"), None);
+        // 칸 밖(왼쪽)은 None
+        assert_eq!(v.block_copy_at(1.0, 100.0), None);
+    }
+
+    #[test]
+    fn autoscroll_delta_scales_out_of_bounds_positions() {
+        // 창 안에 있으면 0, 밖에 있으면 나간 만큼의 절반(±60 으로 제한)
+        assert_eq!(autoscroll_delta(100, 800), 0.0);
+        assert_eq!(autoscroll_delta(800, 800), 0.0);
+        assert_eq!(autoscroll_delta(-40, 800), -20.0);
+        assert_eq!(autoscroll_delta(900, 800), 50.0);
+        assert_eq!(autoscroll_delta(-200, 800), -60.0);
+        assert_eq!(autoscroll_delta(1000, 800), 60.0);
+    }
+
+    /// 클립이 있는 첫 글의 (화면 px, py, hscroll, 최대값). 클립이 없으면 None.
+    fn first_clip(v: &View) -> Option<(f32, f32, std::sync::Arc<std::cell::Cell<f32>>, f32)> {
+        let s = v.scale();
+        for it in &v.layout.items {
+            if let Item::Text {
+                x,
+                y,
+                clip: Some(c),
+                meta: Some(m),
+                ..
+            } = it
+            {
+                let max = (m.content_w - (c[2] - c[0])).max(0.0);
+                return Some(((x + v.col_x + 5.0) * s, (y + 10.0 - v.scroll) * s, std::sync::Arc::clone(&m.hscroll), max));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn hscroll_at_moves_the_clip_and_clamps_at_max() {
+        let Some(mut v) = view(&format!("```\nlet x = {}; // 긴 코드 줄\n```\n", "a".repeat(200))) else {
+            return;
+        };
+        let Some((px, py, hs, max)) = first_clip(&v) else {
+            return;
+        };
+        assert!(max > 0.0, "코드 상자에 가로 여유가 있어야 한다");
+        assert_eq!(hs.get(), 0.0);
+        assert!(v.hscroll_at(px, py, 30.0));
+        assert_eq!(hs.get(), 30.0);
+        assert!(v.hscroll_at(px, py, 9999.0));
+        assert_eq!(hs.get(), max, "최대값에서 멈춘다");
+        assert!(v.hscroll_at(px, py, -9999.0));
+        assert_eq!(hs.get(), 0.0);
+        // 클립 없는 자리(맨 위 여백)는 굴리지 않는다
+        assert!(!v.hscroll_at(10.0, 10.0, 30.0));
+    }
+
+    #[test]
+    fn hscroll_at_moves_from_clip_padding() {
+        let Some(mut v) = view(&format!("```\nlet x = {}; // 긴 코드 줄\n```\n", "a".repeat(200))) else {
+            return;
+        };
+        let s = v.scale();
+        let Some((c, hs, max)) = v.layout.items.iter().find_map(|it| match it {
+            Item::Text { clip: Some(c), meta: Some(m), .. } => Some((*c, std::sync::Arc::clone(&m.hscroll), (m.content_w - (c[2] - c[0])).max(0.0))),
+            _ => None,
+        }) else {
+            return;
+        };
+        assert!(max > 0.0, "코드 상자에 가로 여유가 있어야 한다");
+        // 클립 윗 패딩(글 줄보다 위)에서도 굴려야 한다.
+        assert!(v.hscroll_at((c[0] + 5.0 + v.col_x) * s, (c[1] + 1.0 - v.scroll) * s, 25.0));
+        assert_eq!(hs.get(), 25.0);
+    }
+
+    #[test]
+    fn hscroll_at_moves_a_scrolling_table() {
+        let cols = 12;
+        let head = (0..cols).map(|i| format!("열{i}")).collect::<Vec<_>>().join(" | ");
+        let sep = (0..cols).map(|_| "---").collect::<Vec<_>>().join(" | ");
+        let row = (0..cols).map(|_| "Internationalization").collect::<Vec<_>>().join(" | ");
+        let Some(mut v) = view(&format!("| {head} |\n| {sep} |\n| {row} |\n")) else {
+            return;
+        };
+        let Some((px, py, hs, max)) = first_clip(&v) else {
+            return;
+        };
+        assert!(max > 0.0, "스크롤 표에 가로 여유가 있어야 한다");
+        assert!(v.hscroll_at(px, py, 40.0));
+        assert_eq!(hs.get(), 40.0);
     }
 }

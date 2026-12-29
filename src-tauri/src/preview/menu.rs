@@ -47,6 +47,7 @@ pub const SHADOW_BLUR: f32 = 28.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
     Copy,
+    CopyBlock,
     SelectAll,
     Edit,
     Toc,
@@ -79,7 +80,13 @@ impl Entry {
 /// 메뉴의 항목들. 웹 창의 `menuEntries()`(src/desktop/main.ts)와 같은 순서 · 같은 단축키다 — 메뉴가 단축키 사전이 된다.
 /// @param has_selection 고른 글이 있으면 맨 위에 복사가 붙는다
 /// @param has_toc       목차를 열 수 있는가(제목이 있거나 이미 열려 있다). 아니면 흐리게 둔다.
-pub fn entries(tr: &Strings, has_selection: bool, has_toc: bool) -> Vec<Entry> {
+/// @param has_block_copy 우클릭 자리가 코드 상자·표 위면 블록 통째 복사가 붙는다(⋮ 메뉴는 항상 false)
+pub fn entries(
+    tr: &Strings,
+    has_selection: bool,
+    has_toc: bool,
+    has_block_copy: bool,
+) -> Vec<Entry> {
     let item = |act, label, key, enabled| {
         Entry::Item(Item {
             act,
@@ -91,6 +98,9 @@ pub fn entries(tr: &Strings, has_selection: bool, has_toc: bool) -> Vec<Entry> {
     let mut v = Vec::new();
     if has_selection {
         v.push(item(Act::Copy, tr.copy, "Ctrl+C", true));
+    }
+    if has_block_copy {
+        v.push(item(Act::CopyBlock, tr.copy_block, "", true));
     }
     v.push(item(Act::SelectAll, tr.select_all, "Ctrl+A", true));
     v.push(Entry::Sep);
@@ -360,7 +370,7 @@ mod tests {
 
     #[test]
     fn entries_follow_the_web_menu() {
-        let v = entries(&KO, true, true);
+        let v = entries(&KO, true, true, false);
         assert_eq!(
             acts(&v),
             vec![
@@ -378,7 +388,7 @@ mod tests {
             ]
         );
         // 고른 글이 없으면 복사가 없다
-        let v = entries(&KO, false, true);
+        let v = entries(&KO, false, true, false);
         assert_eq!(acts(&v)[0], Some(Act::SelectAll));
         assert_eq!(v.len(), 10);
         // 단축키와 글(웹 창의 src/i18n 과 같다)
@@ -422,7 +432,7 @@ mod tests {
                 "PDF로 내보내기…"
             ]
         );
-        let en: Vec<&str> = entries(&EN, true, true)
+        let en: Vec<&str> = entries(&EN, true, true, false)
             .iter()
             .filter_map(|e| match e {
                 Entry::Item(i) => Some(i.label),
@@ -438,8 +448,36 @@ mod tests {
     }
 
     #[test]
+    fn copy_block_appears_only_over_code_or_table() {
+        let v = entries(&KO, true, true, true);
+        assert_eq!(
+            acts(&v)[..3],
+            [Some(Act::Copy), Some(Act::CopyBlock), Some(Act::SelectAll)]
+        );
+        let item = v.iter().find_map(|e| match e {
+            Entry::Item(i) if i.act == Act::CopyBlock => Some(i),
+            _ => None,
+        });
+        assert_eq!(item.map(|i| i.label), Some("블록 복사"));
+        assert!(item.map(|i| i.key.is_empty()).unwrap_or(false));
+        assert_eq!(
+            entries(&EN, true, true, true)
+                .iter()
+                .find_map(|e| match e {
+                    Entry::Item(i) if i.act == Act::CopyBlock => Some(i.label),
+                    _ => None,
+                }),
+            Some("Copy block")
+        );
+        // 코드·표 위가 아니면 없다
+        assert!(!entries(&KO, true, true, false)
+            .iter()
+            .any(|e| matches!(e, Entry::Item(i) if i.act == Act::CopyBlock)));
+    }
+
+    #[test]
     fn the_toc_is_dimmed_without_headings() {
-        let v = entries(&KO, false, false);
+        let v = entries(&KO, false, false, false);
         let toc = v
             .iter()
             .find_map(|e| match e {

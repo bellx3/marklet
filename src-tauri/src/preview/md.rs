@@ -971,6 +971,28 @@ pub fn plain(inl: &[Inline]) -> String {
     s
 }
 
+/// 코드 상자 전체와 표를 붙여넣기용으로 복사할 글. 웹 복사 버튼(src/markdown/post-process.ts의
+/// tableToTsv·코드 textContent)과 같은 모양이다: 코드는 원문 그대로, 표는 헤더 포함 · 셀 탭 · 행 줄바꿈.
+/// 그 밖의 블록은 None.
+pub fn block_copy_text(b: &Block) -> Option<String> {
+    match b {
+        Block::Code { text, .. } => Some(text.clone()),
+        Block::Table { head, rows, .. } => {
+            let row = |cells: &[Vec<Inline>]| {
+                cells
+                    .iter()
+                    .map(|c| plain(c).trim().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            };
+            let mut lines = vec![row(head)];
+            lines.extend(rows.iter().map(|r| row(r)));
+            Some(lines.join("\n"))
+        }
+        _ => None,
+    }
+}
+
 /// 앞머리(front matter)의 `키: 값` 줄을 읽는다. 렌더러는 js-yaml 로 읽어 배열을 `a, b` 로 잇는다 — 뷰어도 같은 모양으로 보인다:
 /// 한 줄 배열(`[a, b]`)과 아래 줄의 `- 항목` 목록을 쉼표로 잇고, 따옴표는 벗긴다. 중첩 매핑 · 여러 줄 글은 읽지 않는다.
 fn simple_yaml(text: &str) -> Vec<(String, String)> {
@@ -1073,6 +1095,22 @@ mod tests {
             assert!(inl.iter().any(|i| matches!(i, Inline::Break)));
             assert!(inl.iter().any(|i| matches!(i, Inline::FootnoteRef(1))));
         }
+    }
+
+    #[test]
+    fn block_copy_text_copies_code_and_table_as_tsv() {
+        let d = parse(
+            "```ts\nlet a = 1;\nlet b = 2;\n```\n\n| a | b |\n| :-- | --: |\n| 1 | 2 |\n| **굵게** | `코드` |\n\n문단\n",
+        );
+        assert_eq!(
+            block_copy_text(&d.blocks[0]).as_deref(),
+            Some("let a = 1;\nlet b = 2;")
+        );
+        assert_eq!(
+            block_copy_text(&d.blocks[1]).as_deref(),
+            Some("a\tb\n1\t2\n굵게\t코드")
+        );
+        assert_eq!(block_copy_text(&d.blocks[2]), None);
     }
 
     #[test]

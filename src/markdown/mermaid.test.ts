@@ -30,7 +30,8 @@ vi.mock('mermaid', () => ({
 // 살균은 이 테스트의 관심사가 아니다. 그대로 통과시킨다.
 vi.mock('./sanitize', () => ({ sanitizeMermaidSvg: (s: string) => s }));
 
-const { upgradeMermaidBlocks, __resetMermaidLoadForTest } = await import('./mermaid');
+const { upgradeMermaidBlocks, looksLikeMermaid, __resetMermaidLoadForTest } =
+    await import('./mermaid');
 const { t } = await import('../i18n');
 
 /** `markMermaidBlocks` 가 만드는 모양을 그대로 흉내 낸다. */
@@ -59,6 +60,14 @@ beforeEach(() => {
     initialize.mockClear();
     document.documentElement.removeAttribute('data-theme');
     __resetMermaidLoadForTest();
+});
+
+describe('looksLikeMermaid — 펜스', () => {
+    it('~~~mermaid 펜스도 감지한다 (감지 못 하면 업그레이드가 불리지 않는다)', () => {
+        expect(looksLikeMermaid('~~~mermaid\ngraph TD\nA-->B\n~~~')).toBe(true);
+        expect(looksLikeMermaid('```mermaid\ngraph TD\n```')).toBe(true);
+        expect(looksLikeMermaid('그냥 글입니다')).toBe(false);
+    });
 });
 
 describe('로드 실패', () => {

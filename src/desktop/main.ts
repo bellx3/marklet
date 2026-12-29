@@ -30,6 +30,7 @@ import { localImageUrl } from './local-image';
 import { createControls } from './controls';
 import { createPopupMenu, type MenuEntry } from './popup-menu';
 import { createTocDock } from './toc-dock';
+import { showUpdateNotice } from './update-notice';
 import { isPlainTextName, normalizeNewlines } from './doc-kind';
 import { t } from '../i18n';
 
@@ -242,20 +243,32 @@ async function boot(): Promise<void> {
             const { frontmatter, body: markdown } = parseDocument(draft);
             const md = createMarkdownIt({ breaks: getSettings().breaks });
             // 문서에 실제로 있을 때만 받는다. 나란히 기다린다(모바일과 같은 이유).
-            await Promise.all([
-                looksLikeMath(markdown) ? ensureMath(md) : null,
-                looksLikeCode(markdown) ? ensureHighlight(md) : null,
-            ]);
+            // ★ 로드 실패(네트워크·캐시 깨짐)도 렌더 실패와 같은 폴백으로 잇는다 — 보호 없이
+            //   두면 이전 문서가 그대로 남아 목차·스크롤 복원까지 멈춘다.
+            let loadFailed = false;
+            try {
+                await Promise.all([
+                    looksLikeMath(markdown) ? ensureMath(md) : null,
+                    looksLikeCode(markdown) ? ensureHighlight(md) : null,
+                ]);
+            } catch (err) {
+                loadFailed = true;
+                console.error('수식·하이라이트 로드 실패, 원문으로 폴백:', err);
+            }
             if (mine !== seq) return;
 
-            if (frontmatter) frontmatterSlot.appendChild(renderFrontmatter(frontmatter));
-            try {
-                handle = renderProgressive(md, markdown, target);
-            } catch (err) {
-                console.error('렌더 실패, 원문으로 폴백:', err);
+            if (loadFailed) {
                 handle = renderPlainProgressive(markdown, target);
+            } else {
+                if (frontmatter) frontmatterSlot.appendChild(renderFrontmatter(frontmatter));
+                try {
+                    handle = renderProgressive(md, markdown, target);
+                } catch (err) {
+                    console.error('렌더 실패, 원문으로 폴백:', err);
+                    handle = renderPlainProgressive(markdown, target);
+                }
             }
-            const mermaid = looksLikeMermaid(markdown);
+            const mermaid = !loadFailed && looksLikeMermaid(markdown);
             void handle.complete.then(() => {
                 if (mine === seq && mermaid) void upgradeMermaidBlocks(target);
             });
@@ -443,11 +456,15 @@ async function boot(): Promise<void> {
             case 'pdf':
                 if (current && !editing) void printDoc('pdf');
                 break;
+            case 'update_available':
+                showUpdateNotice(cmd.latest, cmd.url, (u) => bridge?.openLink(u));
+                break;
             case 'settings': {
                 const prevRemote = getSettings().remoteImages;
                 void updateSettings({
                     theme: cmd.value.theme,
                     remoteImages: cmd.value.remoteImages,
+                    lineHeightStep: cmd.value.lineHeightStep,
                 }).then(() => {
                     // 원격 이미지 정책은 렌더 단계에서 적용되므로 바뀌면 다시 그려야 한다.
                     if (current && !editing && prevRemote !== cmd.value.remoteImages) {

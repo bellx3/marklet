@@ -150,10 +150,13 @@ export function createControls(opts: ControlsOptions): Controls {
      * 떠올라 읽기를 방해한다.
      */
     window.addEventListener('mousemove', (e) => {
-        const moved = Math.abs(e.screenX - lastX) + Math.abs(e.screenY - lastY) >= MOVE_PX;
-        lastX = e.screenX;
-        lastY = e.screenY;
+        // ★ screenX/Y 는 화면 절대 좌표라 창을 드래그만 해도 바뀐다. 창 안 좌표만 센다.
+        const moved = Math.abs(e.clientX - lastX) + Math.abs(e.clientY - lastY) >= MOVE_PX;
+        // ★ 기준점은 '움직였다'고 판정한 뒤에만 옮긴다. 먼저 옮기면 1~2px씩 반복 이동해도
+        //   매번 기준점이 초기화돼 MOVE_PX에 도달하지 않는다(느린 이동이 누적되지 않는다).
         if (!moved) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
         // 고정돼 있으면 그대로 둔다(탭이 연 것은 탭이 닫는다).
         if (pinned) return;
         show(true);

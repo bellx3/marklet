@@ -139,7 +139,14 @@ async function loadHljs(): Promise<HljsBundle> {
 export async function ensureHighlight(md: MarkdownIt): Promise<void> {
     // 약속을 캐시한다. 동시에 두 번 불려도 내려받기는 한 번이다.
     hljsModules ??= loadHljs();
-    const hljs = await hljsModules;
+    let hljs: HljsBundle;
+    try {
+        hljs = await hljsModules;
+    } catch (err) {
+        // ★ 실패한 약속을 캐시에 남기면 다음 문서도 영영 실패한다(math.ts 와 같은 이유).
+        hljsModules = null;
+        throw err;
+    }
     md.set({ highlight: (str, lang) => highlightWith(hljs, str, lang) });
 }
 

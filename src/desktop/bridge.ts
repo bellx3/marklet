@@ -21,7 +21,15 @@ export interface DesktopDoc {
 
 export type DesktopCommand =
     | { name: 'toc' | 'find' | 'source' | 'print' | 'pdf' | 'edit' | 'save' | 'reset' }
-    | { name: 'settings'; value: { theme: 'system' | 'light' | 'dark'; remoteImages: boolean } };
+    | {
+          name: 'settings';
+          value: {
+              theme: 'system' | 'light' | 'dark';
+              remoteImages: boolean;
+              lineHeightStep: number;
+          };
+      }
+    | { name: 'update_available'; latest: string; url: string };
 
 export interface MarkletBridge {
     ready(): void;

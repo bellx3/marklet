@@ -368,9 +368,19 @@ export function extractHeadings(tokens: Token[]): Heading[] {
         const t = tokens[i];
         if (t.type !== 'heading_open') continue;
         const inline = tokens[i + 1];
+        // ★ inline.content 는 원시 마크다운(**굵은**·`코드`) 그대로다. 자식의 text/code_inline 만
+        //   합쳐야 목차에 서식이 붙지 않는다(anchor 의 getTokensText 와 같은 기준).
+        const children = inline?.children ?? [];
+        const text =
+            children.length > 0
+                ? children
+                      .filter((c) => c.type === 'text' || c.type === 'code_inline')
+                      .map((c) => c.content)
+                      .join('')
+                : (inline?.content ?? '');
         out.push({
             level: Number(t.tag.slice(1)), // h2 -> 2
-            text: inline?.content ?? '',
+            text,
             id: t.attrGet('id') ?? '', // markdown-it-anchor 가 붙여준 id
             line: t.map ? t.map[0] : 0,
         });

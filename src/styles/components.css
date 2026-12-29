@@ -331,6 +331,33 @@
     color: #e6f6ec;
 }
 
+/* 새 버전 알림 — 우하단 고정 버튼. 클릭할 때까지 남는다(토스트와 달리 자동 소멸 없음). */
+#update-notice {
+    position: fixed;
+    right: calc(var(--sp-4) + var(--safe-right));
+    bottom: calc(var(--sp-5) + var(--safe-bottom));
+    z-index: 1000;
+    padding: var(--sp-3) var(--sp-4);
+    border: none;
+    border-radius: var(--r-md);
+    background: #22252a;
+    color: #f4f4f2;
+    font:
+        15px/1.45 var(--md-font-body),
+        sans-serif;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    box-shadow: var(--shadow-2);
+    cursor: pointer;
+}
+#update-notice:hover {
+    background: #343941;
+}
+[data-theme='dark'] #update-notice {
+    background: #343941;
+    color: #eceef1;
+}
+
 /* ─────────────────────────── 다이얼로그 ─────────────────────────── */
 
 .dialog-backdrop {

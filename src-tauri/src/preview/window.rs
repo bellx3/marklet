@@ -87,6 +87,8 @@ pub enum Cmd {
         remote_images: bool,
     },
     Image(PathBuf, Option<super::img::Decoded>),
+    /// 새 버전 알림(글은 언어에 맞게 만든다)
+    UpdateNotice { text: String, url: String },
 }
 
 /// 메인 스레드가 부르는 창 조작.
@@ -344,6 +346,8 @@ struct State {
     menu_prev_focus: HWND,
     /// 더 보기(⋮)로 연 메뉴: 컨트롤을 메뉴가 닫힐 때까지 붙들어 두었다. 값은 그전에 컨트롤이 고정돼 있었는가.
     menu_ctl: Option<bool>,
+    /// 우클릭 자리의 코드 상자·표 복사 텍스트(메뉴가 열릴 때 정해 두고 CopyBlock에서 쓴다). ⋮ 메뉴는 None.
+    pending_block_copy: Option<String>,
     /// 마지막으로 알려 준 읽는 자리(진짜 창이 이어받는다)
     scroll_out: Arc<AtomicU32>,
     slot: Arc<AtomicIsize>,
@@ -607,6 +611,10 @@ impl State {
                     }
                 }
                 Cmd::Image(path, decoded) => self.image_ready(path, decoded),
+                Cmd::UpdateNotice { text, url } => {
+                    self.view.update_notice = Some((text, url));
+                    self.invalidate();
+                }
             }
         }
     }
@@ -986,7 +994,17 @@ impl State {
     }
 
     fn on_ui_down(&mut self, ui: Ui, x: f32, y: f32) {
+        if ui == Ui::Update {
+            if let Some((_, url)) = self.view.update_notice.take() {
+                if let Some(h) = &self.hooks {
+                    h.open_external(&url);
+                }
+            }
+            self.invalidate();
+            return;
+        }
         match ui {
+            Ui::Update => {} // 위에서 먼저 처리한다
             Ui::FindClose => self.close_find(),
             Ui::FindPrev => self.find_step(-1),
             Ui::FindNext => self.find_step(1),
@@ -1062,10 +1080,10 @@ impl State {
                         sel.focus = h.pos;
                     }
                 }
-                // 창 밖으로 끌면 그쪽으로 굴린다
+                // 창 밖으로 끌면 그쪽으로 굴린다(위·아래뿐 아니라 좌우도)
                 unsafe {
-                    let ch = self.view.ch as i32;
-                    if y < 0 || y > ch {
+                    let (cw, ch) = (self.view.cw as i32, self.view.ch as i32);
+                    if x < 0 || x > cw || y < 0 || y > ch {
                         SetTimer(Some(self.hwnd), AUTOSCROLL_TIMER, 30, None);
                     } else {
                         let _ = KillTimer(Some(self.hwnd), AUTOSCROLL_TIMER);
@@ -1245,31 +1263,11 @@ impl State {
         self.scroll_by(-notches * 100.0 * lines / 3.0);
     }
 
-    /// 마우스 아래 코드 상자를 가로로 굴린다. 굴렸으면 true.
+    /// 마우스 아래 코드 상자·스크롤 표를 가로로 굴린다. 굴렸으면 true.
     fn scroll_code(&mut self, px: f32, py: f32, notches: f32) -> bool {
-        use super::layout::Item;
-        let s = self.view.scale();
-        let (dx, dy) = (px / s - self.view.col_x, py / s + self.view.scroll);
-        for it in &self.view.layout.items {
-            if let Item::Text {
-                y,
-                h,
-                clip: Some(c),
-                meta: Some(m),
-                ..
-            } = it
-            {
-                if dy >= *y && dy < y + h && dx >= c[0] && dx < c[2] {
-                    let max = (m.content_w - (c[2] - c[0])).max(0.0);
-                    if max <= 0.0 {
-                        return false;
-                    }
-                    let next = (m.hscroll.get() + notches * 60.0).clamp(0.0, max);
-                    m.hscroll.set(next);
-                    self.invalidate();
-                    return true;
-                }
-            }
+        if self.view.hscroll_at(px, py, notches * 60.0) {
+            self.invalidate();
+            return true;
         }
         false
     }
@@ -1492,10 +1490,13 @@ impl State {
                 }
                 self.view.ctl_pinned = true;
                 self.show_controls(false);
-                self.open_menu(At::Below {
-                    right: b[2],
-                    bottom: b[3],
-                });
+                self.open_menu(
+                    At::Below {
+                        right: b[2],
+                        bottom: b[3],
+                    },
+                    None,
+                );
             }
         }
     }
@@ -1618,17 +1619,23 @@ impl State {
     // 윈도우 기본 팝업 메뉴(TrackPopupMenu)가 아니라 창 안에 직접 그린다 — 모양은 menu.rs · paint.rs. 열려 있는 동안 마우스 · 키보드를 먼저 받는다.
     // 메뉴 막대(Alt)는 그대로 기본 메뉴다.
 
-    fn open_menu(&mut self, at: At) {
+    fn open_menu(&mut self, at: At, pending: Option<String>) {
         if !self.is_viewer() {
             return;
         }
+        self.pending_block_copy = pending;
         let tr = self
             .hooks
             .as_ref()
             .map(|h| h.strings())
             .unwrap_or(self.strings);
         let has_toc = self.view.dock_open || self.view.has_headings();
-        let entries = menu::entries(tr, self.view.has_selection(), has_toc);
+        let entries = menu::entries(
+            tr,
+            self.view.has_selection(),
+            has_toc,
+            self.pending_block_copy.is_some(),
+        );
         let win = (self.view.view_w(), self.view.view_h());
         self.view.popup = Some(Popup::new(&self.view.gfx, entries, at, win));
         unsafe {
@@ -1670,6 +1677,11 @@ impl State {
     fn run_act(&mut self, act: Act) {
         match act {
             Act::Copy => self.copy_selection(),
+            Act::CopyBlock => {
+                if let Some(t) = self.pending_block_copy.take() {
+                    clipboard_set(self.hwnd, &t);
+                }
+            }
             Act::SelectAll => {
                 self.view.select_all();
                 self.invalidate();
@@ -1700,7 +1712,8 @@ impl State {
                 return;
             }
         }
-        self.open_menu(At::Point(fx, fy));
+        let pending = self.view.block_copy_at(x as f32, y as f32);
+        self.open_menu(At::Point(fx, fy), pending);
     }
 
     /// 메뉴가 열려 있으면 마우스 움직임을 받는다(받았으면 true). 항목 위로 가면 그 항목이 강조된다 — 웹 메뉴처럼 벗어나도 마지막 강조는 남는다.
@@ -2248,19 +2261,28 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     AUTOSCROLL_TIMER => {
                         // 끌어서 고르는 중 창 밖에 마우스가 있으면 그쪽으로 굴리며 고른 끝을 늘린다
                         let (mx, my) = st.mouse;
-                        let ch = st.view.ch as i32;
-                        let dy = if my < 0 {
-                            my as f32 / 2.0
-                        } else if my > ch {
-                            (my - ch) as f32 / 2.0
-                        } else {
-                            0.0
-                        };
+                        let (cw, ch) = (st.view.cw as i32, st.view.ch as i32);
+                        let dx = super::view::autoscroll_delta(mx, cw);
+                        let dy = super::view::autoscroll_delta(my, ch);
                         if dy != 0.0 {
-                            st.view
-                                .scroll_to(st.view.scroll + dy.clamp(-60.0, 60.0), false);
+                            st.view.scroll_to(st.view.scroll + dy, false);
                             st.after_scroll();
-                            let (fx, fy) = (mx as f32, my.clamp(0, ch - 1) as f32);
+                        }
+                        if dx != 0.0 {
+                            // 창 안에 눌린 자리로 접어 그 행의 클립을 굴린다(가로도 세로처럼)
+                            let (fx, fy) = (
+                                mx.clamp(0, cw - 1) as f32,
+                                my.clamp(0, ch - 1) as f32,
+                            );
+                            if st.view.hscroll_at(fx, fy, dx) {
+                                st.invalidate();
+                            }
+                        }
+                        if dx != 0.0 || dy != 0.0 {
+                            let (fx, fy) = (
+                                mx.clamp(0, cw - 1) as f32,
+                                my.clamp(0, ch - 1) as f32,
+                            );
                             if let Some(h) = st.view.hit_test(fx, fy) {
                                 if let Some(sel) = &mut st.view.sel {
                                     sel.focus = h.pos;
@@ -2640,6 +2662,7 @@ unsafe fn run(mut p: Params, handle: Handle) {
         ctl_last: (-1, -1),
         menu_prev_focus: HWND::default(),
         menu_ctl: None,
+        pending_block_copy: None,
         scroll_out: handle.scroll.clone(),
         slot: handle.hwnd.clone(),
         close_requested: handle.close_requested.clone(),

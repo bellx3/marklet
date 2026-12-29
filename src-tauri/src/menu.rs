@@ -33,6 +33,7 @@ pub struct Handles<R: Runtime> {
     find: MenuItem<R>,
     source: MenuItem<R>,
     theme: [CheckMenuItem<R>; 3],
+    line_height: [CheckMenuItem<R>; 6],
     remote: CheckMenuItem<R>,
     keep_warm: CheckMenuItem<R>,
     autostart: CheckMenuItem<R>,
@@ -94,6 +95,22 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         .item(&theme[1])
         .item(&theme[2])
         .build()?;
+    let line_height: [CheckMenuItem<tauri::Wry>; 6] = std::array::from_fn(|i| {
+        CheckMenuItemBuilder::with_id(
+            format!("line-height:{i}"),
+            crate::state::LINE_HEIGHT_STEPS[i].to_string(),
+        )
+        .build(app)
+        .expect("줄간격 메뉴 항목")
+    });
+    let line_height_menu = SubmenuBuilder::new(app, tr.line_height)
+        .item(&line_height[0])
+        .item(&line_height[1])
+        .item(&line_height[2])
+        .item(&line_height[3])
+        .item(&line_height[4])
+        .item(&line_height[5])
+        .build()?;
     let remote = CheckMenuItemBuilder::with_id("remote", tr.remote).build(app)?;
     let keep_warm = CheckMenuItemBuilder::with_id("keep_warm", tr.keep_warm).build(app)?;
     let autostart = CheckMenuItemBuilder::with_id("autostart", tr.autostart).build(app)?;
@@ -111,6 +128,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         .item(&zoom_reset)
         .separator()
         .item(&theme_menu)
+        .item(&line_height_menu)
         .item(&remote)
         .item(&native_view)
         .item(&keep_warm)
@@ -148,6 +166,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         find,
         source,
         theme,
+        line_height,
         remote,
         keep_warm,
         autostart,
@@ -185,6 +204,9 @@ pub fn refresh(app: &AppHandle) {
     }
     for (i, name) in ["system", "light", "dark"].iter().enumerate() {
         let _ = h.theme[i].set_checked(s.theme == *name);
+    }
+    for (i, item) in h.line_height.iter().enumerate() {
+        let _ = item.set_checked(s.line_height_step == i);
     }
     let _ = h.remote.set_checked(s.remote_images);
     let _ = h.keep_warm.set_checked(s.keep_warm);
@@ -340,7 +362,16 @@ pub fn run_action(app: &AppHandle, label: &str, id: &str) {
             });
         }
         other => {
-            if let Some(name) = other.strip_prefix("theme:") {
+            if let Some(idx) = other
+                .strip_prefix("line-height:")
+                .and_then(|i| i.parse::<usize>().ok())
+                .filter(|i| *i < crate::state::LINE_HEIGHT_STEPS.len())
+            {
+                sh.settings.lock().unwrap().line_height_step = idx;
+                save_settings(app);
+                broadcast_settings(app);
+                refresh(app);
+            } else if let Some(name) = other.strip_prefix("theme:") {
                 if theme_of(name).is_some() || name == "system" {
                     crate::cmd::apply_theme(app, name);
                 }

@@ -276,6 +276,12 @@ describe('상대 주소 (데스크톱 전용 옵트인)', () => {
         for (const u of evil) expect(isSafeUrl(u), u).toBe(false);
     });
 
+    it('★ 빈 문자열은 상대 주소가 아니다', () => {
+        allowRelativeUrls(true);
+        expect(isSafeUrl('')).toBe(false);
+        expect(isSafeUrl('  ')).toBe(false);
+    });
+
     it('★ 프로토콜 상대(//host)와 네트워크 경로(\\\\host)는 켜든 끄든 막는다', () => {
         // 출처를 바꾸는 주소다. 모바일에서는 원격 이미지 차단을 우회하고, 윈도우에서는 UNC 경로가 되어
         // 링크를 누르거나 그림을 그리는 것만으로 SMB 인증(NTLM 해시)이 나간다.

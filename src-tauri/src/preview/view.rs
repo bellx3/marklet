@@ -32,6 +32,18 @@ pub const JUMP_MARGIN: f32 = 64.0;
 /// 이 높이 안에 들어온 가장 아래 제목이 '지금 읽는 절'이다
 pub const READING_LINE: f32 = 120.0;
 
+/// 창 밖으로 나간 물리 px 위치에서 자동스크롤 한 번에 굴릴 거리(CSS px).
+/// 세로·가로 모두 밖으로 나간 만큼의 절반(±60 으로 제한)이다.
+pub fn autoscroll_delta(pos: i32, limit: i32) -> f32 {
+    if pos < 0 {
+        (pos as f32 / 2.0).clamp(-60.0, 60.0)
+    } else if pos > limit {
+        ((pos - limit) as f32 / 2.0).clamp(-60.0, 60.0)
+    } else {
+        0.0
+    }
+}
+
 /// 글 안의 한 자리: 읽는 순서 번호 + 그 글의 UTF-16 위치
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Pos {
@@ -86,6 +98,8 @@ pub enum Ui {
     DockArea,
     Thumb,
     Track,
+    /// 새 버전 알림(우하단 pill)
+    Update,
 }
 
 /// 그림이 읽혀 있는가
@@ -152,6 +166,8 @@ pub struct View {
     /// 열려 있는 우클릭 · 더 보기 메뉴(창 안에 그린다 — menu.rs)
     pub popup: Option<super::menu::Popup>,
 
+    /// 새 버전 알림(글, 릴리즈 페이지 주소). 클릭할 때까지 우하단에 남는다.
+    pub update_notice: Option<(String, String)>,
     pub images: HashMap<std::path::PathBuf, ImgSlot>,
     /// 그리다가 필요하다고 본 그림(읽기 시작하지 않은 것) — 창이 가져가 읽는다
     pub want_images: Vec<Arc<std::path::PathBuf>>,
@@ -192,6 +208,7 @@ impl View {
             ctl_pinned: false,
             ctl_hover_since: None,
             popup: None,
+            update_notice: None,
             images: HashMap::new(),
             want_images: Vec::new(),
         };
@@ -313,6 +330,7 @@ impl View {
         }
         layout.items.append(&mut chunk.items);
         layout.boxes.append(&mut chunk.boxes);
+        layout.copy_texts.append(&mut chunk.copy_texts);
         layout.anchors.append(&mut chunk.anchors);
         layout.hots.append(&mut chunk.hots);
         layout.block_tops.append(&mut chunk.block_tops);
@@ -405,6 +423,54 @@ impl View {
             }
         }
         self.clamp();
+    }
+
+    /// 물리 px (px, py) 아래 클립(코드 상자·스크롤 표)의 hscroll을 delta(CSS px)만큼 굴린다.
+    /// 클립이 없거나 굴릴 여유가 없으면 false. 수동 가로 휠(scroll_code)과 드래그 자동스크롤이 공유한다.
+    pub fn hscroll_at(&mut self, px: f32, py: f32, delta: f32) -> bool {
+        let s = self.scale();
+        let (dx, dy) = (px / s - self.col_x, py / s + self.scroll);
+        for it in &self.layout.items {
+            if let Item::Text {
+                clip: Some(c),
+                meta: Some(m),
+                ..
+            } = it
+            {
+                // ★ 글 줄 높이만이 아니라 클립 전체(상자 패딩·스크롤바 포함)를 본다.
+                if dy >= c[1] && dy < c[3] && dx >= c[0] && dx < c[2] {
+                    let max = (m.content_w - (c[2] - c[0])).max(0.0);
+                    if max <= 0.0 {
+                        return false;
+                    }
+                    m.hscroll.set((m.hscroll.get() + delta).clamp(0.0, max));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 물리 px (px, py) 아래 코드 상자·표의 복사 텍스트(선택 없이 통째로 복사할 것). 상자 밖이나
+    /// 코드·표가 아닌 블록이면 None. 상자는 본문 칸 너비 전체를 차지하므로 가로는 칸 안에서만 본다.
+    pub fn block_copy_at(&self, px: f32, py: f32) -> Option<String> {
+        let s = self.scale();
+        let dx = px / s - self.col_x;
+        let dy = py / s + self.scroll;
+        if dx < 0.0 || dx >= self.col_w {
+            return None;
+        }
+        for ((kind, top, bottom), text) in self
+            .layout
+            .boxes
+            .iter()
+            .zip(self.layout.copy_texts.iter())
+        {
+            if (*kind == "code" || *kind == "table") && dy >= *top && dy < *bottom {
+                return text.clone();
+            }
+        }
+        None
     }
 
     /// 목표로 한 걸음 다가간다. 아직 움직일 게 남았으면 true(타이머를 계속 돌린다).
@@ -619,11 +685,9 @@ impl View {
             return;
         }
         self.plain_view = on;
-        let keep = self.scroll;
+        // ★ reparse 가 relayout 으로 읽던 블록을 복원한다 — 저장해 둔 절대 scroll 로
+        //   덮어쓰면 그 복원이 무효가 된다.
         self.reparse();
-        self.scroll = keep;
-        self.scroll_target = keep;
-        self.clamp();
     }
 
     pub fn reparse(&mut self) {
@@ -641,9 +705,8 @@ impl View {
     /// 앞머리를 눌러 펴고 접는다.
     pub fn toggle_front_matter(&mut self) {
         self.ctx.fm_open = !self.ctx.fm_open;
-        let keep = self.scroll;
+        // relayout 이 읽던 블록을 복원한다 — 절대 scroll 로 덮어쓰지 않는다.
         self.relayout();
-        self.scroll = keep;
         self.clamp();
     }
 

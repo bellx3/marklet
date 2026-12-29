@@ -143,6 +143,12 @@ describe('extractHeadings', () => {
         expect(hs.map((h) => h.text)).toEqual(['하나', '둘', '셋']);
         expect(hs.every((h) => h.id.length > 0)).toBe(true);
     });
+
+    it('서식 있는 제목은 서식 없는 본문만 뽑는다', () => {
+        const md = createMarkdownIt({ breaks: true });
+        const tokens = md.parse('## **굵은** 제목\n\n## `코드` 제목\n', {});
+        expect(extractHeadings(tokens).map((h) => h.text)).toEqual(['굵은 제목', '코드 제목']);
+    });
 });
 
 describe('살균 후에도 구조가 남는다', () => {

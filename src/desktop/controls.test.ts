@@ -14,7 +14,10 @@ let suppressed = false;
 const calls = { edit: 0, toc: 0, find: 0, theme: 0, more: 0 };
 
 function move(x: number, y: number): void {
-    window.dispatchEvent(new MouseEvent('mousemove', { screenX: x, screenY: y }));
+    // clientX/Y 가 이동 판정 기준이다(screenX 는 창 드래그에도 바뀐다).
+    window.dispatchEvent(
+        new MouseEvent('mousemove', { clientX: x, clientY: y, screenX: x, screenY: y }),
+    );
 }
 function tap(target: Element, detail = 1): void {
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
@@ -65,6 +68,17 @@ describe('마우스 이동', () => {
         move(100, 100);
         move(101, 100);
         expect(ctl.visible).toBe(false);
+    });
+
+    it('★ 1px씩 느리게 움직여도 누적되면 나타난다', () => {
+        move(100, 100);
+        ctl.hide();
+        // 기준점은 '움직였다'고 판정한 뒤에만 옮기므로 1px씩은 쌓인다.
+        move(101, 100);
+        move(102, 100);
+        expect(ctl.visible).toBe(false);
+        move(103, 100);
+        expect(ctl.visible).toBe(true);
     });
 
     it('계속 움직이면 사라지는 시각이 뒤로 밀린다', () => {

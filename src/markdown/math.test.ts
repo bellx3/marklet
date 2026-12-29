@@ -135,6 +135,11 @@ describe('★★ AI 가 실제로 뱉는 수식 구분자', () => {
         expect(looksLikeMath('```math\nE = mc^2\n```')).toBe(true);
     });
 
+    it('~~~math 펜스도 감지하고 그린다', async () => {
+        expect(looksLikeMath('~~~math\nE = mc^2\n~~~')).toBe(true);
+        expect(await render('~~~math\nE = mc^2\n~~~')).toContain('katex');
+    });
+
     it('★ 백슬래시가 먹혀서 글자가 망가지지 않는다', async () => {
         const html = await render(String.raw`넓이는 \(\pi r^2\) 입니다.`);
         expect(html, '\\pi 가 pi 로 뭉개졌다').not.toContain('(pi r^2)');

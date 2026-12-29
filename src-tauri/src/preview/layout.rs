@@ -191,8 +191,8 @@ pub struct TextMeta {
     pub sep: Sep,
     /// 읽는 순서의 번호(고른 자리가 다시 놓은 뒤에도 같은 글을 가리키게 한다)
     pub ord: u32,
-    /// 코드 상자의 가로 스크롤(CSS px)
-    pub hscroll: Cell<f32>,
+    /// 코드 상자·스크롤 표의 가로 스크롤(CSS px). 표는 셀들이 같은 Arc를 공유한다.
+    pub hscroll: Arc<Cell<f32>>,
     /// 글 상자의 너비(코드 상자가 얼마나 스크롤될 수 있는지)
     pub content_w: f32,
 }
@@ -235,6 +235,25 @@ pub enum Item {
         col: Col,
         width: f32,
     },
+    /// 가로 스크롤 표의 격자선: scroll만큼 왼쪽으로 밀어 clip 안에만 그린다
+    ScrollLine {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        col: Col,
+        width: f32,
+        clip: [f32; 4],
+        scroll: Arc<Cell<f32>>,
+    },
+    /// 가로 스크롤 표의 머리 배경: scroll만큼 왼쪽으로 밀어 clip 안에만 채운다
+    ScrollFill {
+        r: [f32; 4],
+        col: Col,
+        radius: f32,
+        clip: [f32; 4],
+        scroll: Arc<Cell<f32>>,
+    },
     Check {
         x: f32,
         y: f32,
@@ -256,6 +275,9 @@ pub struct Layout {
     pub height: f32,
     /// 최상위 블록의 눈에 보이는 위·아래(디버그 비교용: 렌더러의 실제 위치와 맞대 본다)
     pub boxes: Vec<(&'static str, f32, f32)>,
+    /// boxes와 같은 순서의 복사 텍스트(md::block_copy_text). 코드·표만 Some이고, 그 자리에 상자가
+    /// 없으면(아무것도 안 그린 블록) boxes와 함께 쌓이지 않는다.
+    pub copy_texts: Vec<Option<String>>,
     /// 문서 안 이동 자리: (id, 그 블록의 위 y). 제목 · 각주.
     pub anchors: Vec<(Arc<str>, f32)>,
     pub hots: Vec<(Hot, [f32; 4])>,
@@ -271,6 +293,7 @@ impl Layout {
             items: Vec::new(),
             height: 0.0,
             boxes: Vec::new(),
+            copy_texts: Vec::new(),
             anchors: Vec::new(),
             hots: Vec::new(),
             sel: Vec::new(),
@@ -744,6 +767,21 @@ fn max_footnote_ref(inl: &[Inline]) -> usize {
         .unwrap_or(0)
 }
 
+/// 문단에 실제로 나온 각주 참조 번호들(중복 포함). 범위 채우기가 아니다 — [^2]만
+/// 있으면 1번 앵커를 만들지 않는다.
+fn footnote_refs(inl: &[Inline]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for i in inl {
+        match i {
+            Inline::FootnoteRef(n) => out.push(*n),
+            Inline::Strong(c) | Inline::Em(c) | Inline::Strike(c) => out.extend(footnote_refs(c)),
+            Inline::Link { children, .. } => out.extend(footnote_refs(children)),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// 문단 안의 그림 하나: (주소, 대체 글, 그림을 감싼 링크 주소)
 type ImgRef = (Arc<str>, String, Option<Arc<str>>);
 
@@ -814,6 +852,7 @@ pub struct Layouter<'a> {
     hair: f32,
     items: Vec<Item>,
     boxes: Vec<(&'static str, f32, f32)>,
+    copy_texts: Vec<Option<String>>,
     anchors: Vec<(Arc<str>, f32)>,
     hots: Vec<(Hot, [f32; 4])>,
     block_tops: Vec<f32>,
@@ -862,6 +901,7 @@ impl<'a> Layouter<'a> {
             hair,
             items: Vec::new(),
             boxes: Vec::new(),
+            copy_texts: Vec::new(),
             anchors: Vec::new(),
             hots: Vec::new(),
             block_tops: Vec::new(),
@@ -878,6 +918,7 @@ impl<'a> Layouter<'a> {
             items: self.items,
             height: self.y + self.pending,
             boxes: self.boxes,
+            copy_texts: self.copy_texts,
             anchors: self.anchors,
             hots: self.hots,
             sel: Vec::new(),
@@ -1107,6 +1148,20 @@ impl<'a> Layouter<'a> {
 
     /// 놓은 글을 목록에 올린다. sel 이 있으면 고르기 · 찾기 · 링크의 대상이 된다(구분은 복사할 때 뒤에 붙는 것).
     fn push_text(&mut self, b: Built, x: f32, y: f32, clip: Option<[f32; 4]>, sel: Option<Sep>) {
+        self.push_text_shared(b, x, y, clip, sel, None, None);
+    }
+
+    /// 공유 가로 스크롤(표)과 전체 너비를 지정하는 push_text 변형. scroll이 없으면 새 Cell을 쓴다.
+    fn push_text_shared(
+        &mut self,
+        b: Built,
+        x: f32,
+        y: f32,
+        clip: Option<[f32; 4]>,
+        sel: Option<Sep>,
+        scroll: Option<Arc<Cell<f32>>>,
+        content_w: Option<f32>,
+    ) {
         for r in &b.bgs {
             self.items.push(Item::Fill {
                 r: [x + r[0], y + r[1], x + r[2], y + r[3]],
@@ -1122,8 +1177,8 @@ impl<'a> Layouter<'a> {
                 links: b.links,
                 sep,
                 ord,
-                hscroll: Cell::new(0.0),
-                content_w: b.w,
+                hscroll: scroll.unwrap_or_else(|| Arc::new(Cell::new(0.0))),
+                content_w: content_w.unwrap_or(b.w),
             })
         });
         self.items.push(Item::Text {
@@ -1152,8 +1207,12 @@ impl<'a> Layouter<'a> {
         for it in &self.items[before..] {
             let (t, bt) = match it {
                 Item::Text { y, h, .. } => (*y, *y + *h),
-                Item::Fill { r, .. } | Item::Stroke { r, .. } => (r[1], r[3]),
-                Item::Line { y1, y2, .. } => (y1.min(*y2), y1.max(*y2)),
+                Item::Fill { r, .. } | Item::Stroke { r, .. } | Item::ScrollFill { r, .. } => {
+                    (r[1], r[3])
+                }
+                Item::Line { y1, y2, .. } | Item::ScrollLine { y1, y2, .. } => {
+                    (y1.min(*y2), y1.max(*y2))
+                }
                 Item::Check { y, size, .. } => (*y, *y + *size),
                 Item::Image(i) => (i.y, i.y + i.h),
             };
@@ -1177,6 +1236,7 @@ impl<'a> Layouter<'a> {
                 Block::Plain(_) => "plain",
             };
             self.boxes.push((kind, top, bottom));
+            self.copy_texts.push(super::md::block_copy_text(b));
         }
     }
 
@@ -1288,13 +1348,14 @@ impl<'a> Layouter<'a> {
         let st = TextStyle::body(FONT);
         if let Some(t) = self.build(inl, &st, w) {
             let y = self.open(0.0);
-            // 각주 참조가 처음 나온 자리를 적어 둔다(각주의 ↩ 가 여기로 돌아온다)
-            let top_ref = max_footnote_ref(inl);
-            if top_ref > self.fnref {
-                for n in self.fnref + 1..=top_ref {
-                    self.anchors.push((format!("fnref{n}").into(), y));
+            // 각주 참조가 처음 나온 자리를 적어 둔다(각주의 ↩ 가 여기로 돌아온다).
+            // ★ 실제로 나온 번호만 등록한다 — 범위 채우기는 참조되지 않은 번호에도 앵커를 붙인다.
+            for n in footnote_refs(inl) {
+                let id = format!("fnref{n}");
+                if !self.anchors.iter().any(|(a, _)| &**a == id) {
+                    self.anchors.push((id.into(), y));
                 }
-                self.fnref = top_ref;
+                self.fnref = self.fnref.max(n);
             }
             // 위첨자(각주 번호)나 인라인 수식이 든 줄은 렌더러에서 그만큼 높아진다(실측 +2.3px). 위첨자는 줄 윗선을 밀어 올려
             // 글자가 아래로 내려가고, 수식은 위아래로 나뉘므로 글자를 반만 내린다.
@@ -1874,10 +1935,15 @@ impl<'a> Layouter<'a> {
         let natural: Vec<f32> = max_c.iter().map(|m| m + extra).collect();
         let minimum: Vec<f32> = (0..n).map(|c| (min_c[c] + extra).min(natural[c])).collect();
 
-        // 표는 항상 본문 너비를 채운다(렌더러: width 100%). 남는 너비는 자연 너비 비율로 나눈다.
+        // 바닥까지 줄여도 최소 너비가 본문 너비를 넘으면 가로 스크롤 모드: 자연 너비로 놓고
+        // 공유 hscroll로 굴린다(글자를 더 줄이면 못 읽는다 — fit-width.ts의 FLOOR와 같다).
         let sum_nat: f32 = natural.iter().sum();
         let sum_min: f32 = minimum.iter().sum();
-        let colw: Vec<f32> = if sum_nat <= w {
+        let scroll_mode = sum_min > w + 1.0;
+        let total_w = sum_nat;
+        let colw: Vec<f32> = if scroll_mode {
+            natural.clone()
+        } else if sum_nat <= w {
             natural.iter().map(|nat| nat * (w / sum_nat)).collect()
         } else if sum_min >= w {
             minimum.iter().map(|min| min * (w / sum_min)).collect()
@@ -1900,9 +1966,44 @@ impl<'a> Layouter<'a> {
         }
 
         let y0 = self.open(0.0);
+        let last_row = all_rows.len() - 1;
+        // 스크롤 모드에서는 클립 아래쪽(y_end)을 먼저 알아야 하므로 행 높이를 한 번 잰다.
+        let row_heights: Vec<f32> = if scroll_mode {
+            all_rows
+                .iter()
+                .map(|(cells, bold)| {
+                    let mut row_h = 0.0f32;
+                    for (c, cw) in colw.iter().enumerate() {
+                        if let Some(b) = cells
+                            .get(c)
+                            .and_then(|inl| self.build(inl, &cell_style(c, *bold), cw - extra))
+                        {
+                            row_h = row_h.max(b.h);
+                        }
+                    }
+                    row_h.max(size * 1.75) + 2.0 * pad_y + self.hair
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let scroll = if scroll_mode {
+            Some(Arc::new(Cell::new(0.0)))
+        } else {
+            None
+        };
+        let y_end = if scroll_mode {
+            y0 + row_heights.iter().sum::<f32>() + CODE_SCROLLBAR
+        } else {
+            0.0
+        };
+        let clip = if scroll_mode {
+            Some([x, y0, x + w, y_end])
+        } else {
+            None
+        };
         let mut y = y0;
         let mut row_tops = vec![y];
-        let last_row = all_rows.len() - 1;
         for (ri, (cells, bold)) in all_rows.iter().enumerate() {
             let mut built: Vec<Option<Built>> = Vec::new();
             let mut row_h = 0.0f32;
@@ -1913,13 +2014,27 @@ impl<'a> Layouter<'a> {
                 row_h = row_h.max(b.as_ref().map(|t| t.h).unwrap_or(size * 1.75));
                 built.push(b);
             }
-            let h = row_h + 2.0 * pad_y + self.hair;
+            let h = if scroll_mode {
+                row_heights[ri]
+            } else {
+                row_h + 2.0 * pad_y + self.hair
+            };
             if *bold {
-                self.items.push(Item::Fill {
-                    r: [x, y, x + w, y + h],
-                    col: Col::CodeInline,
-                    radius: 0.0,
-                });
+                if let (Some(sc), Some(cl)) = (&scroll, clip) {
+                    self.items.push(Item::ScrollFill {
+                        r: [x, y, x + total_w, y + h],
+                        col: Col::CodeInline,
+                        radius: 0.0,
+                        clip: cl,
+                        scroll: Arc::clone(sc),
+                    });
+                } else {
+                    self.items.push(Item::Fill {
+                        r: [x, y, x + w, y + h],
+                        col: Col::CodeInline,
+                        radius: 0.0,
+                    });
+                }
             }
             let count = built.len();
             for (c, b) in built.into_iter().enumerate() {
@@ -1933,40 +2048,80 @@ impl<'a> Layouter<'a> {
                     } else {
                         Sep::Tab
                     };
-                    self.push_text(
-                        t,
-                        xs[c] + pad_x + self.hair,
-                        y + pad_y + self.hair,
-                        None,
-                        Some(sep),
-                    );
+                    if let (Some(sc), Some(cl)) = (&scroll, clip) {
+                        self.push_text_shared(
+                            t,
+                            xs[c] + pad_x + self.hair,
+                            y + pad_y + self.hair,
+                            Some(cl),
+                            Some(sep),
+                            Some(Arc::clone(sc)),
+                            Some(total_w),
+                        );
+                    } else {
+                        self.push_text(
+                            t,
+                            xs[c] + pad_x + self.hair,
+                            y + pad_y + self.hair,
+                            None,
+                            Some(sep),
+                        );
+                    }
                 }
             }
             y += h;
             row_tops.push(y);
         }
+        let grid_end = if scroll_mode { y_end } else { y };
         // 격자선
-        for &ry in &row_tops {
-            self.items.push(Item::Line {
-                x1: x,
-                y1: ry,
-                x2: x + w,
-                y2: ry,
-                col: Col::Border,
-                width: self.hair,
-            });
+        if let (Some(sc), Some(cl)) = (&scroll, clip) {
+            for &ry in &row_tops {
+                self.items.push(Item::ScrollLine {
+                    x1: x,
+                    y1: ry,
+                    x2: x + total_w,
+                    y2: ry,
+                    col: Col::Border,
+                    width: self.hair,
+                    clip: cl,
+                    scroll: Arc::clone(sc),
+                });
+            }
+            for &cx in &xs {
+                self.items.push(Item::ScrollLine {
+                    x1: cx,
+                    y1: y0,
+                    x2: cx,
+                    y2: grid_end,
+                    col: Col::Border,
+                    width: self.hair,
+                    clip: cl,
+                    scroll: Arc::clone(sc),
+                });
+            }
+        } else {
+            for &ry in &row_tops {
+                self.items.push(Item::Line {
+                    x1: x,
+                    y1: ry,
+                    x2: x + w,
+                    y2: ry,
+                    col: Col::Border,
+                    width: self.hair,
+                });
+            }
+            for &cx in &xs {
+                self.items.push(Item::Line {
+                    x1: cx,
+                    y1: y0,
+                    x2: cx,
+                    y2: y,
+                    col: Col::Border,
+                    width: self.hair,
+                });
+            }
         }
-        for &cx in &xs {
-            self.items.push(Item::Line {
-                x1: cx,
-                y1: y0,
-                x2: cx,
-                y2: y,
-                col: Col::Border,
-                width: self.hair,
-            });
-        }
-        self.close(y - y0, 1.1 * FONT);
+        self.close(grid_end - y0, 1.1 * FONT);
     }
 }
 
@@ -2037,6 +2192,7 @@ pub(crate) mod tests {
             let mut part = l.finish();
             all.items.append(&mut part.items);
             all.boxes.append(&mut part.boxes);
+            all.copy_texts.append(&mut part.copy_texts);
             all.anchors.append(&mut part.anchors);
             all.block_tops.append(&mut part.block_tops);
             all.height = part.height;
@@ -2070,6 +2226,22 @@ pub(crate) mod tests {
             "목록 높이 {}",
             list.2 - list.1
         );
+    }
+
+    #[test]
+    fn copy_texts_follow_boxes_in_order() {
+        let Some(g) = harness() else { return };
+        let l = lay(
+            &g,
+            "문단\n\n```\nx\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n",
+            None,
+        );
+        assert_eq!(l.boxes.len(), l.copy_texts.len());
+        let kinds: Vec<&str> = l.boxes.iter().map(|b| b.0).collect();
+        assert_eq!(kinds, ["p", "code", "table"]);
+        assert_eq!(l.copy_texts[0], None);
+        assert_eq!(l.copy_texts[1].as_deref(), Some("x"));
+        assert_eq!(l.copy_texts[2].as_deref(), Some("a\tb\n1\t2"));
     }
 
     #[test]
@@ -2162,6 +2334,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn footnote_anchors_only_for_referenced_numbers() {
+        let Some(g) = harness() else { return };
+        // 파서는 참조 등장 순서로 번호를 재부여한다 — [^2] 하나만 있으면 fnref1 하나만 있어야 한다.
+        let l = lay(&g, "본문[^2]\n\n[^2]: 각주 글\n", None);
+        let ids: Vec<String> = l.anchors.iter().map(|(i, _)| i.to_string()).collect();
+        assert!(ids.contains(&"fnref1".to_string()), "{ids:?}");
+        assert!(!ids.contains(&"fnref2".to_string()), "{ids:?}");
+        // 두 참조가 있으면 둘 다, 세 번째는 없다.
+        let l = lay(
+            &g,
+            "본문[^a] [^b]\n\n[^a]: 하나\n\n[^b]: 둘\n",
+            None,
+        );
+        let ids: Vec<String> = l.anchors.iter().map(|(i, _)| i.to_string()).collect();
+        assert!(ids.contains(&"fnref1".to_string()) && ids.contains(&"fnref2".to_string()), "{ids:?}");
+        assert!(!ids.contains(&"fnref3".to_string()), "{ids:?}");
+    }
+
+    #[test]
     fn links_become_spans_over_the_text() {
         let Some(g) = harness() else { return };
         let l = lay(&g, "앞 [링크 글](https://a.example) 뒤 [내부](#절)\n", None);
@@ -2218,6 +2409,57 @@ pub(crate) mod tests {
         // 글자를 줄여 한 줄에 들어간다 — 표 높이가 두 줄 + 머리 한 줄(줄이지 않았다면 낱말이 쪼개져 훨씬 높다)
         let t = narrow.boxes.iter().find(|b| b.0 == "table").unwrap();
         assert!(t.2 - t.1 < 110.0, "표 높이 {}", t.2 - t.1);
+    }
+
+    #[test]
+    fn table_wider_than_floor_scrolls_instead_of_shrinking_further() {
+        let Some(g) = harness() else { return };
+        // 바닥(0.55)까지 줄여도 최소 너비가 본문 너비(672)보다 큰 표: 한 단어씩 끊을 수 없는 긴 낱말 12열
+        let cols = 12;
+        let head = (0..cols)
+            .map(|i| format!("열{i}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let sep = (0..cols).map(|_| "---").collect::<Vec<_>>().join(" | ");
+        let row = (0..cols)
+            .map(|_| "Internationalization")
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let l = lay(&g, &format!("| {head} |\n| {sep} |\n| {row} |\n"), None);
+        let texts: Vec<&Item> = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Text { clip: Some(_), .. }))
+            .collect();
+        assert!(!texts.is_empty(), "스크롤 표 셀에 클립이 있어야 한다");
+        let scroll_lines = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::ScrollLine { .. }))
+            .count();
+        assert!(scroll_lines > 0, "스크롤 격자선이 있어야 한다");
+        let total_w = texts
+            .iter()
+            .find_map(|i| match i {
+                Item::Text { meta: Some(m), .. } => Some(m.content_w),
+                _ => None,
+            })
+            .unwrap();
+        assert!(total_w > COL_W, "전체 너비 {total_w}가 본문 너비보다 커야 한다");
+        // 모든 셀의 hscroll이 같은 Arc를 공유한다
+        let first = texts.iter().find_map(|i| match i {
+            Item::Text { meta: Some(m), .. } => Some(Arc::clone(&m.hscroll)),
+            _ => None,
+        });
+        let first = first.expect("첫 셀의 hscroll");
+        for i in &texts {
+            if let Item::Text { meta: Some(m), .. } = i {
+                assert!(Arc::ptr_eq(&first, &m.hscroll));
+            }
+        }
+        // 스크롤바 높이만큼 표가 높다
+        let t = l.boxes.iter().find(|b| b.0 == "table").unwrap();
+        assert!(t.2 - t.1 > 60.0, "표 높이 {}", t.2 - t.1);
     }
 
     /// 연구용(느리다): 한 문단의 길이에 따라 배치 시간이 어떻게 느는지. `cargo test --release paragraph_scaling -- --ignored --nocapture`

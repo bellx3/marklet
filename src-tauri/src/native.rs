@@ -290,6 +290,39 @@ pub fn open_new(app: &AppHandle, abs: &Path) -> Option<String> {
     }
 }
 
+/// 내장 뷰어용 새 버전 확인(U 트랙). 웹 쪽 `maybe_check_update`와 같은 게이트·하루 1회 규칙을 쓰고,
+/// 새 버전이면 `Cmd::UpdateNotice`로 그 창에 보낸다. 실패는 조용히 무시한다.
+fn maybe_check_update_native(app: &AppHandle, handle: &Handle) {
+    let (enabled, last, template) = {
+        let sh = shared(app);
+        let s = sh.settings.lock().unwrap();
+        (s.update_check, s.last_update_check_at, sh.tr.update_available)
+    };
+    if !enabled || !crate::update::should_check(last, crate::update::now_unix()) {
+        return;
+    }
+    let app = app.clone();
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        {
+            let sh = shared(&app);
+            let mut s = sh.settings.lock().unwrap();
+            s.last_update_check_at = Some(crate::update::now_unix());
+        }
+        save_settings(&app);
+        let info = crate::update::evaluate_update(
+            env!("CARGO_PKG_VERSION"),
+            crate::update::fetch_latest_tag().as_deref(),
+        );
+        if let Some(info) = info {
+            handle.post(Cmd::UpdateNotice {
+                text: template.replace("{v}", &info.latest),
+                url: info.url.to_string(),
+            });
+        }
+    });
+}
+
 /// 뷰어 창을 이 앱의 창 목록에 올린다
 fn register(app: &AppHandle, label: &str, abs: &Path, handle: Handle) {
     let sh = shared(app);
@@ -297,7 +330,7 @@ fn register(app: &AppHandle, label: &str, abs: &Path, handle: Handle) {
     {
         let mut docs = sh.docs.lock().unwrap();
         let mut d = Doc::new(Some(abs.to_path_buf()), None);
-        d.native = Some(handle);
+        d.native = Some(handle.clone());
         d.path = Some(abs.to_path_buf());
         d.mtime = mtime;
         d.ready = true;
@@ -307,6 +340,7 @@ fn register(app: &AppHandle, label: &str, abs: &Path, handle: Handle) {
     watch(app, label, abs);
     sh.settings.lock().unwrap().remember_recent(abs);
     save_settings(app);
+    maybe_check_update_native(app, &handle);
     crate::menu::refresh(app);
     crate::trace::mark(&format!("native-registered {label}"));
 }
@@ -363,6 +397,17 @@ pub fn reopen(
         watch(app, label, abs);
     }
     let ok = viewer_ok(app, abs, &text, bytes.len());
+    if !reload {
+        sh.settings.lock().unwrap().remember_recent(abs);
+        save_settings(app);
+    }
+    crate::menu::refresh(app);
+    // ★ 업그레이드 판정 전에 SetDoc 를 보내면 웹 창이 실패할 때 문서가 이미 뷰어에
+    //   들어간 채로 창이 닫힌다. 먼저 넘기고, 뷰어로 맡길 때만 SetDoc 를 보낸다.
+    if !ok {
+        upgrade(app, label, None);
+        return Some(label.to_string());
+    }
     handle.post(Cmd::SetDoc {
         src: Arc::new(text),
         path: Some(abs.to_path_buf()),
@@ -370,14 +415,6 @@ pub fn reopen(
         plain,
         keep_scroll,
     });
-    if !reload {
-        sh.settings.lock().unwrap().remember_recent(abs);
-        save_settings(app);
-    }
-    crate::menu::refresh(app);
-    if !ok {
-        upgrade(app, label, None);
-    }
     Some(label.to_string())
 }
 

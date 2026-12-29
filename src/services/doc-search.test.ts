@@ -377,3 +377,46 @@ describe('★★ 소문자로 바꿔도 자리가 밀리지 않는다 (U+0130 İ
         expect(s.marks[0]?.textContent).toBe('마크');
     });
 });
+
+/**
+ * ★★★ NFD 본문 — 자모가 분해된 채로 저장된 파일(맥에서 온 문서 등).
+ *
+ *   예전에는 본문에 NFC 를 못 했으므로 변환본 인덱스를 원문 인덱스로 쓰면
+ *   어긋나고, NFD 본문은 통째로 안 잡혔다. 이제 그래핌 단위로 NFC 를 모아
+ *   원문 오프셋 매핑으로 옮기므로 일반·초성 검색 모두 원문 그대로 칠한다.
+ */
+describe('★★ NFD 본문', () => {
+    it('일반 질의가 NFD 본문을 잡고 원문 그대로 칠한다', () => {
+        const nfd = '마크다운 뷰어'.normalize('NFD');
+        const el = host(`<p>${nfd}</p>`);
+        expect(() => runSearch(el, '마크다운')).not.toThrow();
+        const s = runSearch(el, '마크다운');
+        expect(s.marks.length).toBe(1);
+        expect(s.marks[0].textContent?.normalize('NFC')).toBe('마크다운');
+        expect(el.textContent).toBe(nfd);
+        clearSearch(el);
+        expect(el.textContent).toBe(nfd);
+    });
+
+    it('초성 질의가 NFD 본문을 잡는다', () => {
+        const el = host(`<p>${'마크다운 뷰어'.normalize('NFD')}</p>`);
+        const s = runSearch(el, 'ㅁㅋㄷㅇ');
+        expect(s.marks.length).toBe(1);
+        expect(s.marks[0].textContent?.normalize('NFC')).toBe('마크다운');
+    });
+
+    it('분해된 질의가 NFC 본문과 일치한다', () => {
+        const el = host('<p>마크다운</p>');
+        const s = runSearch(el, '마크'.normalize('NFD'));
+        expect(s.marks.length).toBe(1);
+        expect(s.marks[0].textContent).toBe('마크');
+    });
+
+    it('NFD 본문에 İ 가 섞여도 자리가 밀리지 않는다', () => {
+        const el = host(`<p>İstanbul ${'마크다운'.normalize('NFD')} 문서</p>`);
+        expect(() => runSearch(el, '마크다운')).not.toThrow();
+        const s = runSearch(el, '마크다운');
+        expect(s.marks.length).toBe(1);
+        expect(s.marks[0].textContent?.normalize('NFC')).toBe('마크다운');
+    });
+});

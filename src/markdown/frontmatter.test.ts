@@ -44,6 +44,12 @@ describe('parseDocument', () => {
         expect(body).toContain('본문은 남는다');
     });
 
+    it('깨진 YAML 이면 frontmatter 블록만 떼고 본문만 남긴다 (상한 초과와 같은 처리)', () => {
+        const { frontmatter, body } = parseDocument('---\n: : :\n  - [\n---\n\n본문\n');
+        expect(frontmatter).toBeNull();
+        expect(body).toBe('\n본문\n');
+    });
+
     it('★ 64KB 를 넘는 앞머리는 파싱하지 않는다 (CPU 고갈 방지)', () => {
         const huge = `title: ${'가'.repeat(70 * 1024)}`;
         const { frontmatter, body } = parseDocument(`---\n${huge}\n---\n\n본문\n`);
@@ -69,6 +75,12 @@ describe('renderFrontmatter', () => {
         const el = renderFrontmatter({ tags: ['a', 'b'] });
         expect(el.textContent).toContain('a');
         expect(el.textContent).toContain('b');
+    });
+
+    it('중첩 객체는 [object Object] 가 아니라 읽을 수 있는 형태로 그린다', () => {
+        const el = renderFrontmatter({ meta: { author: '누구', year: 2026 } });
+        expect(el.textContent).not.toContain('[object Object]');
+        expect(el.textContent).toContain('"author":"누구"');
     });
 });
 

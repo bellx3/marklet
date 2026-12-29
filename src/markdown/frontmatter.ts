@@ -45,7 +45,11 @@ export function parseDocument(source: string): ParsedDocument {
     if (!m) return { frontmatter: null, body: source };
 
     // ★ 크기와 별칭을 **둘 다** 본다. 하나로는 못 막는다 — 위 주석 참고.
-    if (m[1].length > MAX_FRONTMATTER_BYTES || aliasCount(m[1]) > MAX_ALIASES) {
+    //   상한은 바이트 기준이다. m[1].length 는 UTF-16 단위라 한글이면 약 3배까지 허용된다.
+    if (
+        new TextEncoder().encode(m[1]).length > MAX_FRONTMATTER_BYTES ||
+        aliasCount(m[1]) > MAX_ALIASES
+    ) {
         return { frontmatter: null, body: source.slice(m[0].length) };
     }
 
@@ -57,7 +61,8 @@ export function parseDocument(source: string): ParsedDocument {
             json: true,
         });
         if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-            return { frontmatter: null, body: source };
+            // 상한 초과와 같은 처리: frontmatter 블록만 떼고 본문만 보여 준다.
+            return { frontmatter: null, body: source.slice(m[0].length) };
         }
         return {
             frontmatter: data as Record<string, unknown>,
@@ -65,7 +70,8 @@ export function parseDocument(source: string): ParsedDocument {
         };
     } catch {
         // YAML 이 깨졌으면 frontmatter 없는 것으로 취급. 문서는 정상적으로 열려야 한다.
-        return { frontmatter: null, body: source };
+        // 상한 초과와 같은 처리: --- 블록만 떼고 본문만 보여 준다.
+        return { frontmatter: null, body: source.slice(m[0].length) };
     }
 }
 
@@ -97,6 +103,13 @@ function summaryText(fm: Record<string, unknown>): string {
     return t.frontmatter.info;
 }
 
+/** 중첩 객체·배열도 사람이 읽을 수 있게 만든다. 객체를 String() 으로 바꾸면 [object Object] 가 된다. */
+function formatValue(v: unknown): string {
+    if (Array.isArray(v)) return v.map(formatValue).join(', ');
+    if (v !== null && typeof v === 'object') return JSON.stringify(v);
+    return String(v ?? '');
+}
+
 /** 접이식 표를 만든다. 값은 전부 textContent 로 넣는다 — HTML 을 만들지 않는다. */
 export function renderFrontmatter(fm: Record<string, unknown>): HTMLElement {
     const details = document.createElement('details');
@@ -112,7 +125,7 @@ export function renderFrontmatter(fm: Record<string, unknown>): HTMLElement {
         const th = document.createElement('th');
         th.textContent = k;
         const td = document.createElement('td');
-        td.textContent = Array.isArray(v) ? v.join(', ') : String(v ?? '');
+        td.textContent = formatValue(v);
         tr.append(th, td);
         table.appendChild(tr);
     }

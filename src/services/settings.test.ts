@@ -81,6 +81,45 @@ describe('글꼴 단계 (10-2절)', () => {
     });
 });
 
+describe('줄간격 단계 (I-06)', () => {
+    it('저장된 값이 없으면 기본 단계(1.75)다', async () => {
+        const { loadSettings, LINE_HEIGHT_STEPS, DEFAULT_LINE_HEIGHT_STEP } =
+            await import('./settings');
+        const s = await loadSettings();
+        expect(s.lineHeightStep).toBe(DEFAULT_LINE_HEIGHT_STEP);
+        expect(LINE_HEIGHT_STEPS[s.lineHeightStep]).toBe(1.75);
+    });
+
+    it('사용자가 고른 값은 --md-line-height 에 반영된다', async () => {
+        store.set('settings', JSON.stringify({ lineHeightStep: 4, theme: 'light' }));
+        const { loadSettings } = await import('./settings');
+        await loadSettings();
+        expect(document.documentElement.style.getPropertyValue('--md-line-height')).toBe('1.9');
+    });
+
+    it('줄간격 단계가 숫자가 아니면 기본값이다', async () => {
+        store.set('settings', JSON.stringify({ lineHeightStep: 'abc' }));
+        const { loadSettings, DEFAULT_LINE_HEIGHT_STEP } = await import('./settings');
+        expect((await loadSettings()).lineHeightStep).toBe(DEFAULT_LINE_HEIGHT_STEP);
+    });
+
+    it('줄간격 단계가 범위를 벗어나면 잘라 낸다', async () => {
+        const { loadSettings, LINE_HEIGHT_STEPS } = await import('./settings');
+        store.set('settings', JSON.stringify({ lineHeightStep: 999 }));
+        expect((await loadSettings()).lineHeightStep).toBe(LINE_HEIGHT_STEPS.length - 1);
+        store.set('settings', JSON.stringify({ lineHeightStep: -5 }));
+        expect((await loadSettings()).lineHeightStep).toBe(0);
+    });
+
+    it('updateSettings 로 바꾸면 저장하고 반영한다', async () => {
+        const { loadSettings, updateSettings } = await import('./settings');
+        await loadSettings();
+        await updateSettings({ lineHeightStep: 5 });
+        expect(JSON.parse(store.get('settings')!)).toMatchObject({ lineHeightStep: 5 });
+        expect(document.documentElement.style.getPropertyValue('--md-line-height')).toBe('2.05');
+    });
+});
+
 describe('clampStep', () => {
     it('범위를 벗어나면 잘라 낸다', async () => {
         const { clampStep, FONT_STEPS } = await import('./settings');
@@ -165,6 +204,17 @@ describe('★★ 망가진 설정으로도 켜진다', () => {
         const s = await 저장하고읽기({ breaks: 'yes', remoteImages: 1 });
         expect(s.breaks).toBe(true);
         expect(s.remoteImages).toBe(false);
+    });
+
+    it('업데이트 확인은 기본 켜짐이고 끈 값만 끈다', async () => {
+        expect((await 저장하고읽기({})).updateCheck).toBe(true);
+        expect((await 저장하고읽기({ updateCheck: false })).updateCheck).toBe(false);
+        expect((await 저장하고읽기({ updateCheck: 'no' })).updateCheck).toBe(true);
+        expect((await 저장하고읽기({})).lastUpdateCheckAt).toBeNull();
+        expect((await 저장하고읽기({ lastUpdateCheckAt: 1700000000 })).lastUpdateCheckAt).toBe(
+            1700000000,
+        );
+        expect((await 저장하고읽기({ lastUpdateCheckAt: 'abc' })).lastUpdateCheckAt).toBeNull();
     });
 
     it('JSON 자체가 깨져 있어도 켜진다', async () => {

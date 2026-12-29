@@ -9,6 +9,8 @@ pub const ZOOM_LEVELS: [f64; 12] = [
     0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
 pub const MAX_RECENT: usize = 10;
+pub const LINE_HEIGHT_STEPS: [f64; 6] = [1.4, 1.5, 1.6, 1.75, 1.9, 2.05];
+pub const DEFAULT_LINE_HEIGHT_STEP: usize = 3; // 1.75
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Bounds {
@@ -31,6 +33,15 @@ pub struct Settings {
     /// 읽기만 하는 문서는 WebView2 없이 네이티브로 끝까지 보여 준다(빠른 보기). 기본은 켬.
     #[serde(rename = "nativeView")]
     pub native_view: bool,
+    /// 줄간격 단계(LINE_HEIGHT_STEPS 의 인덱스). 기본은 3(1.75).
+    #[serde(rename = "lineHeightStep")]
+    pub line_height_step: usize,
+    /// 새 버전 확인(하루 1회). 기본은 켬 — 끈 사람만 false 를 적어 둔다.
+    #[serde(rename = "updateCheck")]
+    pub update_check: bool,
+    /// 마지막 확인 시각(UNIX 초). 아직 확인한 적이 없으면 None.
+    #[serde(rename = "lastUpdateCheckAt")]
+    pub last_update_check_at: Option<i64>,
     pub recent: Vec<String>,
     pub bounds: Option<Bounds>,
 }
@@ -43,6 +54,9 @@ impl Default for Settings {
             remote_images: false,
             keep_warm: true,
             native_view: true,
+            line_height_step: DEFAULT_LINE_HEIGHT_STEP,
+            update_check: true,
+            last_update_check_at: None,
             recent: Vec::new(),
             bounds: None,
         }
@@ -91,14 +105,27 @@ impl Settings {
                     .filter(|y| y.is_finite()),
             })
         });
+        // 숫자가 아니면 기본값, 범위 밖이면 잘라 낸다(웹 sanitize 와 같은 규칙).
+        let line_height_step = v
+            .get("lineHeightStep")
+            .and_then(|n| n.as_i64())
+            .map(|i| i.clamp(0, LINE_HEIGHT_STEPS.len() as i64 - 1) as usize)
+            .unwrap_or(DEFAULT_LINE_HEIGHT_STEP);
         Settings {
             theme,
             zoom,
+            line_height_step,
             remote_images: v.get("remoteImages").and_then(|r| r.as_bool()) == Some(true),
             // 없거나 깨졌으면 켬(기본값). 끈 사람만 false 를 적어 둔다.
             keep_warm: v.get("keepWarm").and_then(|r| r.as_bool()) != Some(false),
             // 없거나 깨졌으면 켬(기본값). 끈 사람만 false 를 적어 둔다.
             native_view: v.get("nativeView").and_then(|r| r.as_bool()) != Some(false),
+            // 없거나 깨졌으면 켬(기본값). 끈 사람만 false 를 적어 둔다.
+            update_check: v.get("updateCheck").and_then(|r| r.as_bool()) != Some(false),
+            last_update_check_at: v
+                .get("lastUpdateCheckAt")
+                .and_then(|n| n.as_i64())
+                .filter(|t| *t >= 0),
             recent,
             bounds,
         }
@@ -210,6 +237,49 @@ mod tests {
         })
         .unwrap();
         assert!(!Settings::from_json(&raw).keep_warm);
+    }
+
+    #[test]
+    fn line_height_step_defaults_and_clamps() {
+        assert_eq!(Settings::default().line_height_step, DEFAULT_LINE_HEIGHT_STEP);
+        assert_eq!(Settings::from_json("{}").line_height_step, DEFAULT_LINE_HEIGHT_STEP);
+        assert_eq!(Settings::from_json(r#"{"lineHeightStep":"abc"}"#).line_height_step, DEFAULT_LINE_HEIGHT_STEP);
+        assert_eq!(Settings::from_json(r#"{"lineHeightStep":4}"#).line_height_step, 4);
+        assert_eq!(Settings::from_json(r#"{"lineHeightStep":999}"#).line_height_step, LINE_HEIGHT_STEPS.len() - 1);
+        assert_eq!(Settings::from_json(r#"{"lineHeightStep":-5}"#).line_height_step, 0);
+        // 저장했다 다시 읽어도 그대로
+        let raw = serde_json::to_string(&Settings { line_height_step: 5, ..Settings::default() }).unwrap();
+        assert_eq!(Settings::from_json(&raw).line_height_step, 5);
+    }
+
+    #[test]
+    fn update_check_defaults_on_and_last_check_round_trips() {
+        assert!(Settings::default().update_check);
+        assert_eq!(Settings::default().last_update_check_at, None);
+        assert!(Settings::from_json("{}").update_check);
+        assert!(!Settings::from_json(r#"{"updateCheck":false}"#).update_check);
+        assert!(Settings::from_json(r#"{"updateCheck":"no"}"#).update_check);
+        assert_eq!(
+            Settings::from_json(r#"{"lastUpdateCheckAt":1700000000}"#).last_update_check_at,
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"lastUpdateCheckAt":"abc"}"#).last_update_check_at,
+            None
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"lastUpdateCheckAt":-5}"#).last_update_check_at,
+            None
+        );
+        let raw = serde_json::to_string(&Settings {
+            update_check: false,
+            last_update_check_at: Some(42),
+            ..Settings::default()
+        })
+        .unwrap();
+        let s = Settings::from_json(&raw);
+        assert!(!s.update_check);
+        assert_eq!(s.last_update_check_at, Some(42));
     }
 
     #[test]

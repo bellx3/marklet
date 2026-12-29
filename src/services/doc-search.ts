@@ -87,10 +87,8 @@ function normalizeQuery(raw: string): { needle: string; choseong: boolean } | nu
     /*
      * ★ 질의만 자모를 모은다(NFC). 맥에서 복사해 붙인 검색어가 분해된 채로 올 수 있다.
      *
-     * ★★ **본문에는 하지 않는다.** 정규화는 길이를 바꾸므로(분해된 '마' 3자 → 1자)
-     *   변환본의 인덱스를 원문 인덱스로 쓰는 이 코드에서 하이라이트가 어긋난다.
-     *   그래서 **본문 자체가 NFD 인 문서는 여전히 안 잡힌다** — 알고 남겨 둔 한계다.
-     *   맥은 파일 **이름**을 NFD 로 만들지 내용까지 바꾸지는 않으므로 드물다.
+     * ★ 본문은 그래핌 단위로 NFC 를 모아 buildHaystack 이 원문 오프셋 매핑과 함께
+     *   변환하므로(분해된 '마' 3자 → 1자) 하이라이트가 어긋나지 않는다.
      */
     const q = raw.normalize('NFC').trim();
     if (!q) return null;
@@ -98,7 +96,7 @@ function normalizeQuery(raw: string): { needle: string; choseong: boolean } | nu
         // ★ 공백을 지우지 않는다. 지우면 본문 오프셋과 어긋난다.
         const t = q.replace(/\s+/g, '');
         if (t.length < MIN_CHOSEONG_LEN) return null;
-        return { needle: lowerSameLength(q), choseong: true };
+        return { needle: toChoseong(q), choseong: true };
     }
     // ★ 본문과 **같은 규칙**으로 낮춘다. 한쪽만 İ 를 풀면 서로 안 맞는다.
     return { needle: lowerSameLength(q), choseong: false };
@@ -138,12 +136,55 @@ function lowerSameLength(s: string): string {
 }
 
 /**
- * 한글 음절 1자는 초성 1자로 바뀌므로 **문자 오프셋이 그대로 보존된다.**
- * 그래서 초성 변환본에서 찾은 인덱스를 원문 인덱스로 그대로 쓸 수 있다.
- * 이 성질이 깨지면(예: 공백 제거, 위 İ) 하이라이트 위치가 어긋난다.
+ * 본문을 그래핌 단위로 NFC 로 모아 검색용 문자열을 만들고, 각 검색 위치가
+ * 원문 UTF-16 범위를 가리키는 매핑을 함께 만든다.
+ *
+ * ★ 정규화는 길이를 바꾼다(분해된 '마' 3자 → 1자). 그래서 변환본 인덱스를
+ *   원문 인덱스로 그대로 쓰지 않고 starts/ends 로 옮긴다 — NFD 본문도 잡히고,
+ *   하이라이트가 원문 그대로의 글자를 칠한다. 그래핌마다 NFC 를 한 번만
+ *   정규화하므로 분해된 자모 수열(초성·중성·종성)이 음절 하나가 된다.
+ *   초성 모드는 NFC 음절을 초성으로 바꾸고, 일반 모드는 길이 보존 소문자를 쓴다.
  */
-function haystackOf(text: string, choseong: boolean): string {
-    return choseong ? toChoseong(text) : lowerSameLength(text);
+interface Haystack {
+    hay: string;
+    starts: number[];
+    ends: number[];
+}
+
+let segmenter: Intl.Segmenter | null | undefined;
+
+function buildHaystack(text: string, choseong: boolean): Haystack {
+    if (segmenter === undefined) {
+        segmenter =
+            typeof Intl !== 'undefined' && 'Segmenter' in Intl
+                ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+                : null;
+    }
+    const starts: number[] = [];
+    const ends: number[] = [];
+    let offset = 0;
+    const pushUnit = (unit: string): string => {
+        const nfc = unit.normalize('NFC');
+        const s = choseong ? toChoseong(nfc) : lowerSameLength(nfc);
+        for (let k = 0; k < s.length; k++) {
+            starts.push(offset);
+            ends.push(offset + unit.length);
+        }
+        return s;
+    };
+    let hay = '';
+    if (segmenter) {
+        for (const { segment } of segmenter.segment(text)) {
+            hay += pushUnit(segment);
+            offset += segment.length;
+        }
+    } else {
+        for (const ch of text) {
+            hay += pushUnit(ch);
+            offset += ch.length;
+        }
+    }
+    return { hay, starts, ends };
 }
 
 /**
@@ -161,16 +202,7 @@ export function runSearch(container: HTMLElement, rawQuery: string): SearchState
     let truncated = false;
 
     outer: for (const node of nodes) {
-        const original = node.nodeValue ?? '';
-        const hay = haystackOf(original, q.choseong);
-
-        /*
-         * ★★ 이 앱은 변환본의 인덱스를 **원문 인덱스로 그대로** 쓴다. 그 전제가 깨진
-         *   노드는 자리가 어긋나고, 끝에서 걸리면 Range 가 터져 검색이 통째로 죽는다.
-         *   위 두 변환은 길이를 지키도록 만들었지만, 만에 하나 어긋나면
-         *   **잘못 칠하느니 이 노드를 건너뛴다.** 안전망이자 전제를 적어 두는 자리다.
-         */
-        if (hay.length !== original.length) continue;
+        const { hay, starts, ends } = buildHaystack(node.nodeValue ?? '', q.choseong);
 
         /*
          * 한 노드 안의 모든 일치를 뒤에서부터 처리한다.
@@ -210,10 +242,11 @@ export function runSearch(container: HTMLElement, rawQuery: string): SearchState
         //    그래서 '노드 안은 unshift, 노드 사이는 push' 두 단이 필요하다.)
         const nodeMarks: HTMLElement[] = [];
         for (let k = hits.length - 1; k >= 0; k--) {
-            const start = hits[k];
+            // 검색 위치를 원문 UTF-16 범위로 옮긴다(NFD 본문도 원문 그대로 칠한다)
+            const start = starts[hits[k]];
             const range = document.createRange();
             range.setStart(node, start);
-            range.setEnd(node, start + q.needle.length);
+            range.setEnd(node, ends[hits[k] + q.needle.length - 1]);
 
             const mark = document.createElement('mark');
             mark.className = 'md-hit';

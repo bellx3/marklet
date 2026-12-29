@@ -18,6 +18,7 @@ mod state;
 mod strings;
 mod text;
 mod trace;
+mod update;
 #[cfg(windows)]
 mod webview;
 

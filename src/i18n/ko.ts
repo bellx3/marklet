@@ -75,9 +75,14 @@ export const ko: Catalog = {
 
     content: {
         tableScrollable: '표 (좌우로 넘길 수 있습니다)',
+        copy: '복사',
+        copied: '복사됨',
+        copyCode: '코드 복사',
+        copyTable: '표 복사',
         image: '이미지',
         loadRemoteImage: (alt: string) => `🖼 이미지 불러오기 — ${alt}`,
         loadRemoteImageLabel: (alt: string) => `원격 이미지 불러오기: ${alt}`,
     },
     shell: { saved: '저장했습니다.' },
+    update: { available: (v: string) => `새 버전 ${v}가 나왔습니다. 눌러서 릴리즈 페이지 보기` },
 };

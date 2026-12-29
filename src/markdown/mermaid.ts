@@ -16,7 +16,8 @@ import { t } from '../i18n';
 
 /** 문서에 mermaid 코드펜스가 있는지 값싸게 판정. 없으면 청크를 아예 안 받는다. */
 export function looksLikeMermaid(source: string): boolean {
-    return /^[ \t]*```[ \t]*mermaid\b/im.test(source);
+    // ★ ~~~ 펜스도 mermaid 다. ``` 만 보면 ~~~mermaid 문서는 업그레이드 자체가 불리지 않는다.
+    return /^[ \t]*(?:```|~~~)[ \t]*mermaid\b/im.test(source);
 }
 
 /** 한 블록당 상한. 넘으면 코드 블록으로 남긴다(제품 결정서 11.1의 5초 규칙). */

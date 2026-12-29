@@ -34,9 +34,17 @@ export async function jumpToAnchor(
     container: HTMLElement,
     handle: RenderHandle | null,
 ): Promise<void> {
+    // ★ 잘못된 % 인코딩(#% · #%zz)은 decodeURIComponent 가 URIError 를 던진다 — 폴백으로
+    //   가기 전에 중단되지 않게 디코드 실패는 원문으로 떨어뜨린다.
+    let decoded = rawId;
+    try {
+        decoded = decodeURIComponent(rawId);
+    } catch {
+        decoded = rawId;
+    }
     const tryFind = () =>
         container.querySelector(`#${CSS.escape(rawId)}`) ??
-        container.querySelector(`#${CSS.escape(decodeURIComponent(rawId))}`) ??
+        container.querySelector(`#${CSS.escape(decoded)}`) ??
         container.querySelector(`#${CSS.escape(encodeURIComponent(rawId))}`);
 
     let el = tryFind();

@@ -21,6 +21,7 @@ use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
+use crate::preview::Cmd;
 use crate::state::{Bounds, Settings};
 use crate::strings::Strings;
 use crate::text::{apply_eol, decode_text, detect_eol, encode_text, has_ext, Enc, DOC_EXTENSIONS};
@@ -174,9 +175,10 @@ pub fn error_box(app: &AppHandle, text: String) {
 
 /// 웹 주소 · 메일만 기본 프로그램으로 보낸다. 그 밖의 것(.exe · file: …)은 열지 않는다.
 pub fn open_external(url: &str) {
+    // ★ url[..p.len()] 은 비ASCII 경계에서 패닉한다. get 으로 안전하게 자른다.
     let ok = ["http://", "https://", "mailto:", "tel:"]
         .iter()
-        .any(|p| url.len() >= p.len() && url[..p.len()].eq_ignore_ascii_case(p));
+        .any(|p| url.get(..p.len()).map_or(false, |s| s.eq_ignore_ascii_case(p)));
     if ok {
         let _ = tauri_plugin_opener::open_url(url, None::<&str>);
     }
@@ -195,6 +197,41 @@ pub fn send_command(app: &AppHandle, label: &str, name: &str) {
     emit_command(app, label, serde_json::json!({ "name": name }));
 }
 
+/// 새 버전 확인(U 트랙). 하루 1회만, 설정이 켜져 있을 때만 별도 스레드에서 조회한다.
+/// 실패는 조용히 무시한다 — 알림이 안 뜨는 것뿐이다.
+/// 조회 시도 자체를 시각으로 찍어 두므로, 실패해도 하루가 지날 때까지 다시 묻지 않는다.
+pub fn maybe_check_update(app: &AppHandle, label: &str) {
+    let (enabled, last) = {
+        let sh = shared(app);
+        let s = sh.settings.lock().unwrap();
+        (s.update_check, s.last_update_check_at)
+    };
+    if !enabled || !crate::update::should_check(last, crate::update::now_unix()) {
+        return;
+    }
+    let app = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        {
+            let sh = shared(&app);
+            let mut s = sh.settings.lock().unwrap();
+            s.last_update_check_at = Some(crate::update::now_unix());
+        }
+        save_settings(&app);
+        let info = crate::update::evaluate_update(
+            env!("CARGO_PKG_VERSION"),
+            crate::update::fetch_latest_tag().as_deref(),
+        );
+        if let Some(info) = info {
+            emit_command(
+                &app,
+                &label,
+                serde_json::json!({ "name": "update_available", "latest": info.latest, "url": info.url }),
+            );
+        }
+    });
+}
+
 pub fn send_settings(app: &AppHandle, label: &str) {
     let s = shared(app).settings.lock().unwrap().clone();
     emit_command(
@@ -202,7 +239,7 @@ pub fn send_settings(app: &AppHandle, label: &str) {
         label,
         serde_json::json!({
             "name": "settings",
-            "value": { "theme": s.theme, "remoteImages": s.remote_images }
+            "value": { "theme": s.theme, "remoteImages": s.remote_images, "lineHeightStep": s.line_height_step }
         }),
     );
 }
@@ -231,7 +268,13 @@ pub fn focused_label(app: &AppHandle) -> Option<String> {
     }
     let mut labels: Vec<String> = app.webview_windows().keys().cloned().collect();
     labels.sort();
-    labels.into_iter().next()
+    if let Some(l) = labels.into_iter().next() {
+        return Some(l);
+    }
+    // 웹뷰 창이 없을 때(네이티브 뷰어만 떠 있을 때)도 문서가 있는 창을 찾는다.
+    let mut doc_labels: Vec<String> = sh.docs.lock().unwrap().keys().cloned().collect();
+    doc_labels.sort();
+    doc_labels.into_iter().next()
 }
 
 // ── 창 ───────────────────────────────────────────────────────────────────
@@ -389,6 +432,7 @@ fn create_window_inner(
     };
     #[cfg(not(windows))]
     let preview: Option<crate::preview::Handle> = None;
+    let preview_handle = preview.clone();
     {
         let mut doc = Doc::new(open, preview);
         doc.background = background;
@@ -431,6 +475,11 @@ fn create_window_inner(
     let win = match wb.build() {
         Ok(w) => w,
         Err(e) => {
+            // 빌드 실패 — 미리 띄운 미리보기와 문서 항목을 남기지 않는다.
+            if let Some(p) = preview_handle {
+                p.post(Cmd::Close);
+            }
+            sh.docs.lock().unwrap().remove(&label);
             boot_done(&label);
             return Err(e);
         }
@@ -1055,6 +1104,7 @@ pub fn on_ready(app: &AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.set_zoom(zoom);
         send_settings(app, label);
+        maybe_check_update(app, label);
         // 문서를 위해 만든 창이 아니다(로그인 때 미리 켠 것) — 부팅이 끝났으니 보이지 않고 숨겨 둔 창으로 올린다.
         if sh
             .docs
@@ -1158,7 +1208,10 @@ pub fn open_file(
     {
         let docs = sh.docs.lock().unwrap();
         let d = docs.get(&target)?;
-        if d.dirty && !reload && d.path.as_deref() != Some(abs.as_path()) && !force {
+        // ★ 같은 파일이라도 편집 중인 글이 있으면 묻는다. 경로 부등식이 있으면 같은 파일
+        //   명시적 열기(Ctrl+O·드래그·링크·최근 문서)가 경고를 빼고 편집을 소실한다.
+        //   자동 갱신은 reload=true 로 오므로 이 조건에 영향이 없다.
+        if d.dirty && !reload && !force {
             drop(docs);
             ask_save_then(app, &target, After::Open(abs));
             return None;
@@ -1311,6 +1364,14 @@ pub fn ask_save_then(app: &AppHandle, label: &str, then: After) {
     }
 }
 
+/// 저장이 실패·취소되면 남겨 둔 after_save 를 지운다 — 다음 성공 저장에서 예상 밖의
+/// 닫기·열기가 실행되지 않게 한다.
+fn clear_after_save(app: &AppHandle, label: &str) {
+    if let Some(d) = shared(app).docs.lock().unwrap().get_mut(label) {
+        d.after_save = None;
+    }
+}
+
 fn run_after(app: &AppHandle, label: &str, then: After) {
     match then {
         After::Close => {
@@ -1343,7 +1404,10 @@ pub fn save_document(app: &AppHandle, label: &str, content: &str) -> bool {
             .and_then(|d| d.path.clone().map(|p| (p, d.enc, d.bom, d.eol, d.mtime)))
         {
             Some(t) => t,
-            None => return false,
+            None => {
+                clear_after_save(app, label);
+                return false;
+            }
         }
     };
     let name = file_name(&abs);
@@ -1368,6 +1432,7 @@ pub fn save_document(app: &AppHandle, label: &str, content: &str) -> bool {
                 dlg = dlg.parent(w);
             }
             if !dlg.blocking_show() {
+                clear_after_save(app, label);
                 return false;
             }
         }
@@ -1395,13 +1460,17 @@ pub fn save_document(app: &AppHandle, label: &str, content: &str) -> bool {
                 dlg = dlg.parent(w);
             }
             if !dlg.blocking_show() {
+                clear_after_save(app, label);
                 return false;
             }
             enc = Enc::Utf8;
             bom = false;
             match encode_text(&text, enc, bom) {
                 Some(b) => b,
-                None => return false,
+                None => {
+                    clear_after_save(app, label);
+                    return false;
+                }
             }
         }
     };
@@ -1414,6 +1483,7 @@ pub fn save_document(app: &AppHandle, label: &str, content: &str) -> bool {
     let written = std::fs::write(&tmp, &buf).and_then(|_| std::fs::rename(&tmp, &abs));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
+        clear_after_save(app, label);
         error_box(app, format!("{name}\n\n{e}"));
         return false;
     }

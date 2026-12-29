@@ -12,7 +12,9 @@ import { unwrapPlugin } from './renderer';
  * ★ ```math 펜스도 본다. 여기 없으면 KaTeX 를 아예 안 받아서 그릴 기회조차 없다.
  */
 export function looksLikeMath(source: string): boolean {
-    return /(\$\$[\s\S]*?\$\$)|(\$[^\s$][^$\n]*\$)|\\\(|\\\[|\\begin\{|```math/.test(source);
+    return /(\$\$[\s\S]*?\$\$)|(\$[^\s$][^$\n]*\$)|\\\(|\\\[|\\begin\{|(?:```|~~~)math/.test(
+        source,
+    );
 }
 
 /**
@@ -113,7 +115,14 @@ export async function ensureMath(md: MarkdownIt): Promise<void> {
         import('@vscode/markdown-it-katex'),
         import('katex/dist/katex.min.css'),
     ]);
-    const [katexPlugin] = await katexModules;
+    let katexPlugin: unknown;
+    try {
+        [katexPlugin] = await katexModules;
+    } catch (err) {
+        // ★ 실패한 약속을 캐시에 남기면 다음 문서도 영영 실패한다(mermaid 의 loadFailures 와 같은 이유).
+        katexModules = null;
+        throw err;
+    }
 
     md.use(unwrapPlugin(katexPlugin), {
         throwOnError: false, // 깨진 수식 때문에 문서 전체가 죽으면 안 된다

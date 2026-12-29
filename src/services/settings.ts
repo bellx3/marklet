@@ -2,6 +2,8 @@ import { setLanguage, type LangSetting } from '../i18n';
 
 export const FONT_STEPS = [14, 15, 16, 17, 18, 20, 22, 24] as const;
 export const DEFAULT_FONT_STEP = 3; // 17px
+export const LINE_HEIGHT_STEPS = [1.4, 1.5, 1.6, 1.75, 1.9, 2.05] as const;
+export const DEFAULT_LINE_HEIGHT_STEP = 3; // 1.75
 
 export interface AppSettings {
     theme: 'system' | 'light' | 'dark';
@@ -12,10 +14,16 @@ export interface AppSettings {
     language: LangSetting;
     /** FONT_STEPS 의 인덱스 */
     fontStep: number;
+    /** LINE_HEIGHT_STEPS 의 인덱스 */
+    lineHeightStep: number;
     /** 한 줄 개행을 <br> 로 (6-10절). 기본 켜짐 */
     breaks: boolean;
     /** 원격 이미지 불러오기 (6-4절). 기본 꺼짐 — 사생활 */
     remoteImages: boolean;
+    /** 새 버전 확인(하루 1회). 기본 켜짐 */
+    updateCheck: boolean;
+    /** 마지막 확인 시각(UNIX 초). 아직 확인한 적이 없으면 null */
+    lastUpdateCheckAt: number | null;
 }
 
 /** localStorage 키. 이 앱의 웹뷰 저장소는 앱 전용이라 다른 곳과 섞이지 않지만, 접두를 붙여 둔다. */
@@ -25,8 +33,11 @@ const DEFAULTS: AppSettings = {
     theme: 'system',
     language: 'system',
     fontStep: DEFAULT_FONT_STEP,
+    lineHeightStep: DEFAULT_LINE_HEIGHT_STEP,
     breaks: true,
     remoteImages: false,
+    updateCheck: true,
+    lastUpdateCheckAt: null,
 };
 
 let current: AppSettings = { ...DEFAULTS };
@@ -37,6 +48,10 @@ export function getSettings(): Readonly<AppSettings> {
 
 export function clampStep(i: number): number {
     return Math.min(FONT_STEPS.length - 1, Math.max(0, i | 0));
+}
+
+export function clampLineHeightStep(i: number): number {
+    return Math.min(LINE_HEIGHT_STEPS.length - 1, Math.max(0, i | 0));
 }
 
 /**
@@ -66,8 +81,16 @@ function sanitize(raw: unknown): AppSettings {
         theme: oneOf(v.theme, ['system', 'light', 'dark'] as const, DEFAULTS.theme),
         language: oneOf(v.language, ['system', 'en', 'ko'] as const, DEFAULTS.language),
         fontStep: clampStep(typeof v.fontStep === 'number' ? v.fontStep : DEFAULTS.fontStep),
+        lineHeightStep: clampLineHeightStep(
+            typeof v.lineHeightStep === 'number' ? v.lineHeightStep : DEFAULTS.lineHeightStep,
+        ),
         breaks: typeof v.breaks === 'boolean' ? v.breaks : DEFAULTS.breaks,
         remoteImages: typeof v.remoteImages === 'boolean' ? v.remoteImages : DEFAULTS.remoteImages,
+        updateCheck: typeof v.updateCheck === 'boolean' ? v.updateCheck : DEFAULTS.updateCheck,
+        lastUpdateCheckAt:
+            typeof v.lastUpdateCheckAt === 'number' && Number.isFinite(v.lastUpdateCheckAt)
+                ? v.lastUpdateCheckAt
+                : DEFAULTS.lastUpdateCheckAt,
     };
 }
 
@@ -109,6 +132,10 @@ export function applySettings(): void {
     document.documentElement.style.setProperty(
         '--md-font-size',
         `${FONT_STEPS[clampStep(current.fontStep)]}px`,
+    );
+    document.documentElement.style.setProperty(
+        '--md-line-height',
+        `${LINE_HEIGHT_STEPS[clampLineHeightStep(current.lineHeightStep)]}`,
     );
     applyTheme(current.theme);
 }

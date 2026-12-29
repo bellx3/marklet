@@ -167,14 +167,16 @@ export function installTauriBridge(): void {
             const prev = document.title;
             if (docName) document.title = docName.replace(/\.[^.]+$/, '');
             await new Promise<void>((resolve) => {
+                let timer: ReturnType<typeof setTimeout>;
                 const done = () => {
                     window.removeEventListener('afterprint', done);
+                    clearTimeout(timer); // 타이머를 남기면 10분 뒤 done 이 또 불린다
                     resolve();
                 };
                 window.addEventListener('afterprint', done);
                 window.print();
                 // afterprint 가 안 오는 환경에서도 영영 기다리지 않는다.
-                setTimeout(done, 10 * 60 * 1000);
+                timer = setTimeout(done, 10 * 60 * 1000);
             });
             document.title = prev;
             return { ok: true };

@@ -1,7 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
 import { t } from '../i18n';
 import { createMarkdownIt } from './renderer';
-import { liftTaskCheckedState, wrapTables, applyImagePolicy } from './post-process';
+import {
+    liftTaskCheckedState,
+    wrapTables,
+    applyImagePolicy,
+    postProcessSection,
+    tableToTsv,
+    copyText,
+} from './post-process';
 
 vi.mock('../services/settings', () => ({
     getSettings: () => mockSettings,
@@ -81,6 +88,100 @@ describe('wrapTables', () => {
         const el = section(`${TABLE}\n문단\n\n${TABLE}`);
         wrapTables(el);
         expect(el.querySelectorAll('.table-scroll').length).toBe(2);
+    });
+});
+
+describe('addCopyButtons — 코드·표 복사 버튼', () => {
+    function section(src: string): HTMLElement {
+        const el = document.createElement('section');
+        el.innerHTML = render(src);
+        return el;
+    }
+
+    let clipboardDescriptor: PropertyDescriptor | undefined;
+    let writeText: ReturnType<typeof vi.fn>;
+    function installClipboard() {
+        clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', {
+            value: { writeText },
+            configurable: true,
+        });
+    }
+    function restoreClipboard() {
+        if (clipboardDescriptor) {
+            Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
+        } else {
+            delete (navigator as unknown as Record<string, unknown>).clipboard;
+        }
+    }
+
+    it('코드 블록 버튼은 코드 원문을 복사한다', async () => {
+        installClipboard();
+        try {
+            const el = section('```js\nconst a = 1;\n```');
+            postProcessSection(el);
+            const btn = el.querySelector('.code-block .md-copy-btn') as HTMLButtonElement;
+            expect(btn).not.toBeNull();
+            expect(btn.getAttribute('aria-label')).toBe(t.content.copyCode);
+            btn.click();
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+            expect(writeText.mock.calls[0][0]).toContain('const a = 1;');
+        } finally {
+            restoreClipboard();
+        }
+    });
+
+    it('표 버튼은 헤더 포함 탭 구분 텍스트를 복사한다', async () => {
+        installClipboard();
+        try {
+            const el = section('| a | b |\n|---|---|\n| 1 | 2 |\n');
+            postProcessSection(el);
+            const btn = el.querySelector('.table-block .md-copy-btn') as HTMLButtonElement;
+            expect(btn).not.toBeNull();
+            expect(btn.getAttribute('aria-label')).toBe(t.content.copyTable);
+            btn.click();
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+            expect(writeText.mock.calls[0][0]).toBe('a\tb\n1\t2');
+        } finally {
+            restoreClipboard();
+        }
+    });
+
+    it('tableToTsv 는 셀을 탭으로, 행을 줄바꿈으로 나눈다', () => {
+        const el = section('| a | b |\n|---|---|\n| 1 | 2 |\n');
+        expect(tableToTsv(el.querySelector('table') as HTMLTableElement)).toBe('a\tb\n1\t2');
+    });
+
+    it('두 번 불러도 중복 래핑·버튼이 생기지 않는다', () => {
+        const el = section('```js\nx\n```\n\n| a |\n|---|\n| 1 |\n');
+        postProcessSection(el);
+        postProcessSection(el);
+        expect(el.querySelectorAll('.code-block').length).toBe(1);
+        expect(el.querySelectorAll('.table-block').length).toBe(1);
+        expect(el.querySelectorAll('.md-copy-btn').length).toBe(2);
+    });
+
+    it('Mermaid 블록에는 복사 버튼을 붙이지 않는다', () => {
+        const el = section('```mermaid\ngraph TD; A-->B\n```');
+        postProcessSection(el);
+        expect(el.querySelector('.mermaid-block')).not.toBeNull();
+        expect(el.querySelectorAll('.code-block').length).toBe(0);
+        expect(el.querySelectorAll('.md-copy-btn').length).toBe(0);
+    });
+
+    it('클립보드가 없으면 execCommand 폴백으로 복사한다', async () => {
+        const prevClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+        const exec = vi.fn().mockReturnValue(true);
+        Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
+        try {
+            await expect(copyText('폴백')).resolves.toBe(true);
+            expect(exec).toHaveBeenCalledWith('copy');
+        } finally {
+            delete (document as unknown as Record<string, unknown>).execCommand;
+            if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard);
+        }
     });
 });
 

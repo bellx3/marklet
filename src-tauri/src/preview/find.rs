@@ -5,6 +5,7 @@
 //!   · 일치는 500 개에서 멈추고 그 사실을 알린다(`500+`)
 //!   · 일치끼리 겹치지 않는다(`....` 에서 `..` 는 둘)
 //!   · 변환본의 위치를 원문 위치로 그대로 쓰므로, 변환은 **길이를 지켜야** 한다(터키어 İ 는 소문자로 바꾸면 길이가 달라지니 그대로 둔다)
+//!   · 자모 수열(NFD)은 음절로 합치고 범위는 자모 전체로 잡는다
 //!   · 어절을 끊지 않으려고 끼운 U+2060 은 글이 아니다 — 건너뛰고 센다
 
 use super::layout::{Item, Layout};
@@ -43,9 +44,58 @@ fn lower_same_length(c: char) -> char {
     }
 }
 
+/// chars[i] 에서 시작하는 자모 수열(초성·중성·종성)이 음절로 합쳐지면 (음절, 마지막 자모의 인덱스).
+/// NFD 본문·질의에서 쓰는 조합이다 — 다른 결합 문자는 건드리지 않는다.
+/// 자모 사이에는 어절을 끊지 않으려고 끼운 U+2060 이 들어 있어 건너뛴다.
+fn compose_at(chars: &[char], i: usize) -> Option<(char, usize)> {
+    let init = chars[i] as u32;
+    if !(0x1100..=0x1112).contains(&init) {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < chars.len() && chars[j] == '\u{2060}' {
+        j += 1;
+    }
+    if j >= chars.len() {
+        return None;
+    }
+    let med = chars[j] as u32;
+    if !(0x1161..=0x1175).contains(&med) {
+        return None;
+    }
+    let mut k = j + 1;
+    while k < chars.len() && chars[k] == '\u{2060}' {
+        k += 1;
+    }
+    let (fin, last) = if k < chars.len() && (0x11a8..=0x11c2).contains(&(chars[k] as u32)) {
+        (chars[k] as u32 - 0x11a8 + 1, k) // 종성은 0x11A8(ㄱ)이 인덱스 1이다
+    } else {
+        (0, j)
+    };
+    let code = 0xac00 + ((init - 0x1100) * 21 + (med - 0x1161)) * 28 + fin;
+    char::from_u32(code).map(|c| (c, last))
+}
+
+/// 자모 수열을 음절로 합친다(NFD 질의용). 초성 모드 질의는 호출 전에 판정한다.
+fn compose_jamo(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some((c, last)) = compose_at(&chars, i) {
+            out.push(c);
+            i = last + 1;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// 검색 질의를 정규화한다. (바늘, 초성 모드). 검색할 수 없으면 None.
 fn normalize(raw: &str) -> Option<(Vec<char>, bool)> {
-    // 질의만 NFC 로 모은다(맥에서 복사한 분해형). 한글 조합은 별도 크레이트 없이 하지 않는다 — 윈도우 입력은 이미 NFC 다.
+    // 질의의 자모 수열은 음절로 합친다(맥에서 복사한 분해형). 초성 질의는 합치지 않는다.
     let q = raw.trim();
     if q.is_empty() {
         return None;
@@ -58,7 +108,7 @@ fn normalize(raw: &str) -> Option<(Vec<char>, bool)> {
         // 공백은 지우지 않는다(본문 오프셋과 어긋난다)
         return Some((q.chars().map(lower_same_length).collect(), true));
     }
-    Some((q.chars().map(lower_same_length).collect(), false))
+    Some((compose_jamo(q).chars().map(lower_same_length).collect(), false))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,24 +183,43 @@ impl Find {
             else {
                 continue;
             };
-            // U+2060 을 뺀 글자들과 그 UTF-16 시작 위치
-            let mut chars: Vec<char> = Vec::with_capacity(meta.text.len());
-            let mut at: Vec<u32> = Vec::with_capacity(meta.text.len() + 1);
-            let mut end_at: Vec<u32> = Vec::with_capacity(meta.text.len() + 1);
+            // U+2060 을 뺀 글자들과 그 UTF-16 시작 위치. 자모 수열(NFD)은 음절
+            // 하나로 합치고, 그 범위는 처음 자모부터 마지막 자모 끝까지다.
+            let decoded: Vec<char> = char::decode_utf16(meta.text.iter().copied())
+                .map(|r| r.unwrap_or('\u{fffd}'))
+                .collect();
+            let mut offsets: Vec<u32> = Vec::with_capacity(decoded.len() + 1);
             let mut pos = 0u32;
-            for r in char::decode_utf16(meta.text.iter().copied()) {
-                let c = r.unwrap_or('\u{fffd}');
-                let w = c.len_utf16() as u32;
-                if c != '\u{2060}' {
+            for c in &decoded {
+                offsets.push(pos);
+                pos += c.len_utf16() as u32;
+            }
+            let mut chars: Vec<char> = Vec::with_capacity(decoded.len());
+            let mut at: Vec<u32> = Vec::with_capacity(decoded.len() + 1);
+            let mut end_at: Vec<u32> = Vec::with_capacity(decoded.len() + 1);
+            let mut i = 0;
+            while i < decoded.len() {
+                if let Some((c, last)) = compose_at(&decoded, i) {
                     chars.push(if choseong {
                         to_choseong_char(c)
                     } else {
                         lower_same_length(c)
                     });
-                    at.push(pos);
-                    end_at.push(pos + w);
+                    at.push(offsets[i]);
+                    end_at.push(offsets[last] + decoded[last].len_utf16() as u32);
+                    i = last + 1;
+                } else if decoded[i] != '\u{2060}' {
+                    chars.push(if choseong {
+                        to_choseong_char(decoded[i])
+                    } else {
+                        lower_same_length(decoded[i])
+                    });
+                    at.push(offsets[i]);
+                    end_at.push(offsets[i] + decoded[i].len_utf16() as u32);
+                    i += 1;
+                } else {
+                    i += 1;
                 }
-                pos += w;
             }
             if chars.len() < n_len {
                 continue;
@@ -284,5 +353,32 @@ mod tests {
         assert_eq!(lower_same_length('İ'), 'İ');
         assert_eq!(lower_same_length('A'), 'a');
         assert_eq!(lower_same_length('가'), '가');
+    }
+
+    #[test]
+    fn nfd_body_matches_nfc_query_and_choseong() {
+        if harness().is_none() {
+            return;
+        }
+        // 마 크 다 운 을 자모 수열로 분해한 NFD 본문(마·크는 종성이 없다)
+        let nfd = "\u{1106}\u{1161}\u{110f}\u{1173}\u{1103}\u{1161}\u{110b}\u{116e}\u{11ab}\n";
+        let f = found(nfd, "마크다운");
+        assert_eq!(f.matches.len(), 1);
+        // 범위는 첫 자모부터 마지막 자모 끝까지다(자모 사이 U+2060 포함 17칸)
+        assert_eq!((f.matches[0].start, f.matches[0].end), (0, 17));
+        let g = found(nfd, "ㅁㅋㄷㅇ");
+        assert_eq!(g.matches.len(), 1);
+        assert_eq!((g.matches[0].start, g.matches[0].end), (0, 17));
+    }
+
+    #[test]
+    fn decomposed_query_matches_nfc_body() {
+        if harness().is_none() {
+            return;
+        }
+        // 질의를 자모 수열로 분해해도 NFC 본문과 일치한다
+        let f = found("마크다운\n", "\u{1106}\u{1161}");
+        assert_eq!(f.matches.len(), 1);
+        assert_eq!((f.matches[0].start, f.matches[0].end), (0, 1));
     }
 }

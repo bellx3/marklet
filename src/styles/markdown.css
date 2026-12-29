@@ -170,6 +170,39 @@
     margin: 0 0 1.1em;
     -webkit-overflow-scrolling: touch;
 }
+/* 복사 버튼이 스크롤에 딸려가지 않도록 래퍼가 여백을 맡고 버튼은 고정한다 */
+.md-body .code-block {
+    position: relative;
+    margin: 0 0 1.1em;
+}
+.md-body .code-block pre {
+    margin: 0;
+}
+.md-body .table-block {
+    position: relative;
+    margin: 0 0 1.1em;
+}
+.md-body .table-block .table-scroll {
+    margin: 0;
+}
+.md-copy-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 1;
+    padding: 4px 10px;
+    border: 1px solid var(--md-border);
+    border-radius: 6px;
+    background: var(--md-code-bg-inline);
+    color: var(--md-fg-muted);
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+}
+.md-copy-btn:hover,
+.md-copy-btn:focus-visible {
+    color: var(--md-fg);
+}
 /*
  * 표는 **먼저 화면 폭에 맞춘다.** 예전에는 width:max-content 라 셀 내용이 한 줄로
  * 펴져서, 화면에 충분히 들어가는 표까지 가로 스크롤이 생겼다. 이제 셀을 접어서

@@ -121,6 +121,23 @@ impl View {
         [cx - 17.0, cy - 17.0, cx + 17.0, cy + 17.0]
     }
 
+    /// 새 버전 알림 pill(우하단, CSS px). 알림이 없으면 None. 너비는 글 너비에 맞춘다.
+    pub fn update_rect(&self) -> Option<[f32; 4]> {
+        let (text, _) = self.update_notice.as_ref()?;
+        let Some(l) = self.gfx.ui_layout(text, 13.0, false, 400.0, 24.0) else {
+            return None;
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = l.GetMetrics(&mut m);
+        }
+        let h = 34.0;
+        let w = m.width + 24.0;
+        let right = self.view_w() - 24.0;
+        let bottom = self.view_h() - 16.0;
+        Some([right - w, bottom - h, right, bottom])
+    }
+
     /// 스크롤바의 손잡이(CSS px, 클라이언트 기준). 문서가 한 화면이면 None.
     pub fn thumb_rect(&self) -> Option<[f32; 4]> {
         let view = self.view_h();
@@ -182,6 +199,11 @@ impl View {
             }
             return Some(Ui::DockArea);
         }
+        if let Some(r) = self.update_rect() {
+            if Self::in_rect(&r, x, y) {
+                return Some(Ui::Update);
+            }
+        }
         let vw = self.view_w();
         if x >= vw - SCROLLBAR {
             if let Some(t) = self.thumb_rect() {
@@ -214,6 +236,9 @@ impl View {
                 self.paint_controls(rt);
             }
             self.paint_scrollbar(rt);
+            if self.update_notice.is_some() {
+                self.paint_update_notice(rt);
+            }
             // 메뉴는 모든 것 위에
             if self.popup.is_some() {
                 self.paint_popup(rt);
@@ -367,6 +392,70 @@ impl View {
                         *width,
                         None,
                     );
+                }
+                Item::ScrollFill {
+                    r,
+                    col,
+                    radius,
+                    clip,
+                    scroll,
+                } => {
+                    if r[3] < top - 20.0 || r[1] > bottom + 20.0 {
+                        continue;
+                    }
+                    let off = scroll.get();
+                    rt.PushAxisAlignedClip(
+                        &rect(clip[0] + ox, clip[1] + oy, clip[2] + ox, clip[3] + oy),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    let rc = rect(r[0] + ox - off, r[1] + oy, r[2] + ox - off, r[3] + oy);
+                    let b = &self.brushes.b[*col as usize];
+                    if *radius > 0.0 {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: *radius,
+                                radiusY: *radius,
+                            },
+                            b,
+                        );
+                    } else {
+                        rt.FillRectangle(&rc, b);
+                    }
+                    rt.PopAxisAlignedClip();
+                }
+                Item::ScrollLine {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    col,
+                    width,
+                    clip,
+                    scroll,
+                } => {
+                    if y1.max(*y2) < top - 20.0 || y1.min(*y2) > bottom + 20.0 {
+                        continue;
+                    }
+                    let off = scroll.get();
+                    rt.PushAxisAlignedClip(
+                        &rect(clip[0] + ox, clip[1] + oy, clip[2] + ox, clip[3] + oy),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    rt.DrawLine(
+                        Vector2 {
+                            X: *x1 + ox - off,
+                            Y: *y1 + oy,
+                        },
+                        Vector2 {
+                            X: *x2 + ox - off,
+                            Y: *y2 + oy,
+                        },
+                        &self.brushes.b[*col as usize],
+                        *width,
+                        None,
+                    );
+                    rt.PopAxisAlignedClip();
                 }
                 Item::Line {
                     x1,
@@ -660,6 +749,57 @@ impl View {
     }
 
     /// 떠오르는 컨트롤: 알약 모양 막대에 단추 다섯 개. 마우스를 잠깐 올려 두면 툴팁(이름 + 단축키)이 뜬다.
+    unsafe fn paint_update_notice(&self, rt: &ID2D1RenderTarget) {
+        let Some(r) = self.update_rect() else {
+            return;
+        };
+        let Some((text, _)) = &self.update_notice else {
+            return;
+        };
+        let hair = self.hair();
+        let fill = if self.ui_hover == Some(Ui::Update) {
+            Col::CodeInline
+        } else {
+            Col::Bg
+        };
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: rect(r[0], r[1], r[2], r[3]),
+                radiusX: 17.0,
+                radiusY: 17.0,
+            },
+            &self.brushes.b[fill as usize],
+        );
+        rt.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: rect(
+                    r[0] + hair / 2.0,
+                    r[1] + hair / 2.0,
+                    r[2] - hair / 2.0,
+                    r[3] - hair / 2.0,
+                ),
+                radiusX: 17.0,
+                radiusY: 17.0,
+            },
+            &self.brushes.b[Col::Border as usize],
+            hair,
+            None,
+        );
+        if let Some(l) = self.gfx.ui_layout(text, 13.0, false, 400.0, 24.0) {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = l.GetMetrics(&mut m);
+            rt.DrawTextLayout(
+                Vector2 {
+                    X: r[0] + 12.0,
+                    Y: r[1] + (r[3] - r[1] - m.height) / 2.0,
+                },
+                &l,
+                &self.brush(Col::Fg),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+            );
+        }
+    }
+
     unsafe fn paint_controls(&self, rt: &ID2D1RenderTarget) {
         let (bar, btns) = self.ctl_rects();
         let hair = self.hair();

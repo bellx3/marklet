@@ -82,11 +82,16 @@ export const en = {
 
     content: {
         tableScrollable: 'Table (scrollable sideways)',
+        copy: 'Copy',
+        copied: 'Copied',
+        copyCode: 'Copy code',
+        copyTable: 'Copy table',
         image: 'Image',
         loadRemoteImage: (alt: string) => `Load image — ${alt}`,
         loadRemoteImageLabel: (alt: string) => `Load remote image: ${alt}`,
     },
     shell: { saved: 'Saved.' },
+    update: { available: (v: string) => `A new version ${v} is available. Click to view the release` },
 } as const;
 
 /**
