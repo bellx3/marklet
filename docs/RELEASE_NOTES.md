@@ -40,7 +40,7 @@ SHA-256: `…`   (sha256sum Marklet-Setup.exe)
 - 표의 가로 스크롤이 안 먹히던 것 등 결함 수정을 모았다.
 
 **설치**: `Marklet-Setup.exe` — 관리자 권한 불필요, 1.1.2 위에 덮어 설치한다.
-SHA-256: `…` (빌드 후 채운다)
+SHA-256: `7e67b9dfedf06e9adb239e20a47f94c9553c13abc7295cfcd0564a5b0cd12ab7`
 
 ---
 
